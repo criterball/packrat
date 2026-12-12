@@ -1,0 +1,15 @@
+[package]
+name = "packrat-cli"
+description = "PackRat command-line tool (used by the app and the Finder menu)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "packrat"
+path = "src/main.rs"
+
+[dependencies]
+packrat-core = { path = "../core" }
+libc = "0.2"

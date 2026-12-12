@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! packrat — PackRat's command-line tool (the app and the Finder menu drive it with --json).
+//! EXPERIMENTAL — use at your own risk; keep backups.
+
+use packrat_core::{Conflict, CreateOptions, Entry, Error, ExtractOptions, Format, Observer, Overwrite, Summary};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+const USAGE: &str = "packrat — archives for macOS (EXPERIMENTAL)
+usage:
+  packrat list    <archive> [--password-stdin] [--json]
+  packrat test    <archive> [--password-stdin] [--json]
+  packrat extract <archive> [-o <folder> | --here | --to-folder] [--overwrite ask|replace|skip|rename]
+                            [--password-stdin] [--json]
+      --here       into the archive's own folder (\"Extract Here\")
+      --to-folder  into a new folder named after the archive (\"Extract to name/\"; default)
+  packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|gz|bz2|xz|zst]
+                            [--level 0-9] [--password-stdin] [--encrypt-names] [--keep-mac-files] [--json]
+  --password-stdin reads the password from the first line of standard input.
+  --json writes one JSON event per line; conflicts are then answered on standard input with
+  replace | skip | rename | cancel.";
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: i32) {
+    CANCEL.store(true, Ordering::SeqCst);
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+struct Cli {
+    json: bool,
+    last: Instant,
+    stdin: std::io::StdinLock<'static>,
+}
+
+impl Cli {
+    fn emit(&self, line: String) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+}
+
+impl Observer for Cli {
+    fn progress(&mut self, done: u64, total: u64, name: &str) {
+        // at most ~10 updates a second
+        if self.last.elapsed().as_millis() < 100 && done < total {
+            return;
+        }
+        self.last = Instant::now();
+        if self.json {
+            self.emit(format!("{{\"event\":\"progress\",\"done\":{done},\"total\":{total},\"name\":{}}}", json_str(name)));
+        } else if total > 0 {
+            eprint!("\r{:3}%  {}", (done * 100 / total).min(100), name.chars().take(70).collect::<String>());
+        }
+    }
+    fn cancelled(&mut self) -> bool {
+        CANCEL.load(Ordering::SeqCst)
+    }
+    fn conflict(&mut self, existing: &Path, incoming: &Entry) -> Conflict {
+        if !self.json {
+            return Conflict::Rename;
+        }
+        let size = std::fs::metadata(existing).map(|m| m.len()).unwrap_or(0);
+        self.emit(format!(
+            "{{\"event\":\"conflict\",\"path\":{},\"existing_size\":{size},\"incoming_size\":{}}}",
+            json_str(&existing.display().to_string()),
+            incoming.size
+        ));
+        let mut line = String::new();
+        let _ = self.stdin.read_line(&mut line);
+        match line.trim() {
+            "replace" => Conflict::Replace,
+            "skip" => Conflict::Skip,
+            "rename" => Conflict::Rename,
+            _ => Conflict::Cancel,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    // SAFETY: installing a handler that only sets an atomic flag.
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as usize);
+        libc::signal(libc::SIGTERM, on_signal as *const () as usize);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let json = args.iter().any(|a| a == "--json");
+    let mut cli = Cli { json, last: Instant::now() - std::time::Duration::from_secs(1), stdin: std::io::stdin().lock() };
+    match run(&args, &mut cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            let kind = match &e {
+                Error::Password { wrong: false } => "password_needed",
+                Error::Password { wrong: true } => "wrong_password",
+                Error::Cancelled => "cancelled",
+                Error::Unsupported(_) => "unsupported",
+                Error::Format(_) => "damaged",
+                Error::Io(..) => "io",
+            };
+            if json {
+                cli.emit(format!("{{\"event\":\"error\",\"kind\":\"{kind}\",\"message\":{}}}", json_str(&e.to_string())));
+            } else {
+                eprintln!("\npackrat: {e}");
+            }
+            ExitCode::from(match e {
+                Error::Password { .. } => 3,
+                Error::Cancelled => 4,
+                _ => 1,
+            })
+        }
+    }
+}
+
+fn opt<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+fn password(args: &[String], cli: &mut Cli) -> Option<String> {
+    if !args.iter().any(|a| a == "--password-stdin") {
+        return None;
+    }
+    let mut line = String::new();
+    let _ = cli.stdin.read_line(&mut line);
+    Some(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+/// Positional arguments (not flags, not flag values).
+fn positional(args: &[String]) -> Vec<String> {
+    let with_value = ["-o", "--overwrite", "--format", "--level"];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if with_value.contains(&args[i].as_str()) {
+            i += 2;
+            continue;
+        }
+        if !args[i].starts_with("--") && args[i] != "-o" {
+            out.push(args[i].clone());
+        }
+        i += 1;
+    }
+    out
+}
+
+fn summary_json(s: &Summary, dest: Option<&Path>) -> String {
+    let refused: Vec<String> = s.refused.iter().map(|r| json_str(r)).collect();
+    format!(
+        "{{\"event\":\"done\",\"files\":{},\"dirs\":{},\"bytes\":{},\"skipped\":{},\"refused\":[{}]{}}}",
+        s.files,
+        s.dirs,
+        s.bytes,
+        s.skipped,
+        refused.join(","),
+        dest.map(|d| format!(",\"dest\":{}", json_str(&d.display().to_string()))).unwrap_or_default()
+    )
+}
+
+fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
+    let Some(cmd) = args.first() else {
+        eprintln!("{USAGE}");
+        return Err(Error::Unsupported("no command".into()));
+    };
+    let pos = positional(&args[1..]);
+    let archive = pos.first().map(PathBuf::from).ok_or_else(|| {
+        eprintln!("{USAGE}");
+        Error::Unsupported("missing archive".into())
+    })?;
+    match cmd.as_str() {
+        "list" | "l" => {
+            let pw = password(args, cli);
+            let entries = packrat_core::list(&archive, pw.as_deref())?;
+            for e in &entries {
+                if cli.json {
+                    let mtime = e.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                    cli.emit(format!(
+                        "{{\"event\":\"entry\",\"name\":{},\"dir\":{},\"symlink\":{},\"size\":{},\"packed\":{},\"mtime\":{mtime},\"encrypted\":{}}}",
+                        json_str(&e.name), e.is_dir, e.is_symlink, e.size, e.packed, e.encrypted
+                    ));
+                } else {
+                    println!("{:>12} {:>12} {}{}", e.size, e.packed, e.name, if e.is_dir { "/" } else { "" });
+                }
+            }
+            if cli.json {
+                let f = packrat_core::detect(&archive)?;
+                cli.emit(format!("{{\"event\":\"done\",\"format\":{},\"count\":{}}}", json_str(f.name()), entries.len()));
+            }
+            Ok(())
+        }
+        "test" | "t" => {
+            let pw = password(args, cli);
+            let s = packrat_core::test(&archive, pw.as_deref(), cli)?;
+            if cli.json {
+                cli.emit(summary_json(&s, None));
+            } else {
+                eprintln!("\rOK: {} files, {} bytes, everything intact", s.files, s.bytes);
+            }
+            Ok(())
+        }
+        "extract" | "x" | "e" => {
+            let pw = password(args, cli);
+            let parent = archive.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+            let fname = archive.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let fmt = packrat_core::detect(&archive)?;
+            let dest = if let Some(o) = opt(args, "-o") {
+                PathBuf::from(o)
+            } else if args.iter().any(|a| a == "--here") {
+                parent
+            } else {
+                // "Extract to name/" — a free folder name, like 7-Zip/Finder
+                let d = parent.join(fmt.stem(&fname));
+                if d.exists() { free_dir(&d) } else { d }
+            };
+            let overwrite = match opt(args, "--overwrite").unwrap_or(if cli.json { "ask" } else { "rename" }) {
+                "replace" => Overwrite::Replace,
+                "skip" => Overwrite::Skip,
+                "rename" => Overwrite::Rename,
+                _ => Overwrite::Ask,
+            };
+            let opts = ExtractOptions { password: pw, overwrite, ..Default::default() };
+            let s = packrat_core::extract(&archive, &dest, &opts, cli)?;
+            if cli.json {
+                cli.emit(summary_json(&s, Some(&dest)));
+            } else {
+                eprintln!("\rExtracted {} files ({} bytes) to {}", s.files, s.bytes, dest.display());
+                for r in &s.refused {
+                    eprintln!("  refused unsafe path: {r}");
+                }
+            }
+            Ok(())
+        }
+        "add" | "a" => {
+            let inputs: Vec<PathBuf> = pos[1..].iter().map(PathBuf::from).collect();
+            if inputs.is_empty() {
+                eprintln!("{USAGE}");
+                return Err(Error::Unsupported("nothing to add".into()));
+            }
+            let format = match opt(args, "--format") {
+                Some(f) => Format::parse(f).ok_or_else(|| Error::Unsupported(format!("format {f}")))?,
+                None => {
+                    let n = archive.to_string_lossy().to_ascii_lowercase();
+                    [".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar", ".7z", ".zip", ".gz", ".bz2", ".xz", ".zst"]
+                        .iter()
+                        .find(|e| n.ends_with(*e))
+                        .and_then(|e| Format::parse(e))
+                        .unwrap_or(Format::Zip)
+                }
+            };
+            let level = opt(args, "--level").and_then(|l| l.parse().ok()).unwrap_or(5);
+            let pw = password(args, cli);
+            let opts = CreateOptions {
+                format,
+                level,
+                password: pw,
+                encrypt_names: args.iter().any(|a| a == "--encrypt-names"),
+                skip_mac_junk: !args.iter().any(|a| a == "--keep-mac-files"),
+            };
+            packrat_core::create(&archive, &inputs, &opts, cli)?;
+            let size = std::fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
+            if cli.json {
+                cli.emit(format!("{{\"event\":\"done\",\"archive\":{},\"size\":{size}}}", json_str(&archive.display().to_string())));
+            } else {
+                eprintln!("\rCreated {} ({} bytes, {})", archive.display(), size, format.name());
+            }
+            Ok(())
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            Err(Error::Unsupported(format!("command {cmd}")))
+        }
+    }
+}
+
+/// "name" -> "name 2", "name 3", … (first free folder name).
+fn free_dir(p: &Path) -> PathBuf {
+    let base = p.to_string_lossy().into_owned();
+    (2..).map(|n| PathBuf::from(format!("{base} {n}"))).find(|c| !c.exists()).unwrap()
+}

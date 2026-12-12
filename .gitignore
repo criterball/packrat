@@ -1,0 +1,6 @@
+/target
+/build
+/spike/*/build
+.DS_Store
+/CLAUDE.md
+/UNDO.md

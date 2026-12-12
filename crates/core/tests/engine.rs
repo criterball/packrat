@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Engine tests: round trips in every format, passwords, malicious archives, conflicts,
+//! cancellation, damage detection, and interoperability with macOS's own tools.
+
+use packrat_core::{Conflict, CreateOptions, Entry, Error, ExtractOptions, Format, Observer, Overwrite, Quiet};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join("packrat-tests").join(tag);
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A small tree with the awkward cases.
+fn make_tree(root: &Path) -> PathBuf {
+    let t = root.join("Sample Folder");
+    fs::create_dir_all(t.join("sub/deeper")).unwrap();
+    fs::create_dir_all(t.join("empty dir")).unwrap();
+    fs::write(t.join("hello.txt"), "hello world\n").unwrap();
+    fs::write(t.join("sub/Café naïve – ü.txt"), "unicode name\n").unwrap();
+    fs::write(t.join("sub/deeper/data.bin"), (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>()).unwrap();
+    fs::write(t.join("empty.txt"), "").unwrap();
+    fs::write(t.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+    fs::set_permissions(t.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("hello.txt", t.join("link to hello")).unwrap();
+    fs::write(t.join(".DS_Store"), "mac junk").unwrap();
+    fs::write(t.join("._hello.txt"), "mac junk").unwrap();
+    let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options().write(true).open(t.join("hello.txt")).unwrap().set_times(fs::FileTimes::new().set_modified(when)).unwrap();
+    t
+}
+
+#[derive(Debug, PartialEq)]
+enum Node {
+    Dir,
+    File(Vec<u8>, u32),
+    Link(String),
+}
+
+fn snapshot(root: &Path) -> BTreeMap<String, Node> {
+    let mut out = BTreeMap::new();
+    fn walk(base: &Path, p: &Path, out: &mut BTreeMap<String, Node>) {
+        for e in fs::read_dir(p).unwrap() {
+            let e = e.unwrap();
+            let path = e.path();
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            let m = fs::symlink_metadata(&path).unwrap();
+            if m.file_type().is_symlink() {
+                out.insert(rel, Node::Link(fs::read_link(&path).unwrap().to_string_lossy().into_owned()));
+            } else if m.is_dir() {
+                out.insert(rel, Node::Dir);
+                walk(base, &path, out);
+            } else {
+                out.insert(rel, Node::File(fs::read(&path).unwrap(), m.permissions().mode() & 0o111));
+            }
+        }
+    }
+    walk(root, root, &mut out);
+    out
+}
+
+fn without_junk(mut m: BTreeMap<String, Node>) -> BTreeMap<String, Node> {
+    m.retain(|k, _| !k.ends_with(".DS_Store") && !k.rsplit('/').next().unwrap().starts_with("._"));
+    m
+}
+
+const ALL: [Format; 6] = [Format::Zip, Format::SevenZ, Format::Tar, Format::TarGz, Format::TarXz, Format::TarBz2];
+
+#[test]
+fn round_trip_every_format() {
+    for f in ALL.iter().copied().chain([Format::TarZst]) {
+        let d = scratch(&format!("rt-{}", f.extension()));
+        let src = make_tree(&d);
+        let arc = d.join(format!("out.{}", f.extension()));
+        packrat_core::create(&arc, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        assert_eq!(packrat_core::detect(&arc).unwrap(), f, "{f:?} detected");
+        let listed = packrat_core::list(&arc, None).unwrap();
+        assert!(listed.iter().all(|e| !e.name.contains(".DS_Store") && !e.name.contains("/._")), "{f:?}: Mac junk left out");
+        let dest = d.join("x");
+        let s = packrat_core::extract(&arc, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+        assert!(s.refused.is_empty());
+        assert_eq!(snapshot(&dest.join("Sample Folder")), without_junk(snapshot(&src)), "{f:?}: contents, exec bits, links");
+        let t = fs::metadata(dest.join("Sample Folder/hello.txt")).unwrap().modified().unwrap();
+        let want = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let diff = t.duration_since(want).unwrap_or_else(|e| e.duration());
+        assert!(diff <= Duration::from_secs(2), "{f:?}: modification time kept ({diff:?})");
+        packrat_core::test(&arc, None, &mut Quiet).unwrap();
+        assert!(!arc.with_extension(format!("{}.packrat-partial", f.extension())).exists());
+    }
+}
+
+#[test]
+fn single_file_streams() {
+    for f in [Format::Gz, Format::Bz2, Format::Xz, Format::Zst] {
+        let d = scratch(&format!("one-{}", f.extension()));
+        let src = d.join("notes.txt");
+        fs::write(&src, "x".repeat(100_000)).unwrap();
+        let arc = d.join(format!("notes.txt.{}", f.extension()));
+        packrat_core::create(&arc, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        let dest = d.join("x");
+        packrat_core::extract(&arc, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+        assert_eq!(fs::read(dest.join("notes.txt")).unwrap(), fs::read(&src).unwrap(), "{f:?}");
+        let err = packrat_core::create(&d.join("two.gz"), &[src.clone(), src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet);
+        assert!(matches!(err, Err(Error::Unsupported(_))), "{f:?} holds one file only");
+    }
+}
+
+#[test]
+fn passwords_zip_and_7z() {
+    for (f, hide) in [(Format::Zip, false), (Format::SevenZ, false), (Format::SevenZ, true)] {
+        let d = scratch(&format!("pw-{}-{hide}", f.extension()));
+        let src = make_tree(&d);
+        let arc = d.join(format!("secret.{}", f.extension()));
+        let o = CreateOptions { format: f, password: Some("corr3ct hörse".into()), encrypt_names: hide, ..Default::default() };
+        packrat_core::create(&arc, &[src.clone()], &o, &mut Quiet).unwrap();
+        let none = packrat_core::extract(&arc, &d.join("a"), &ExtractOptions::default(), &mut Quiet);
+        assert!(matches!(none, Err(Error::Password { wrong: false })), "{f:?} {hide}: no password -> {none:?}");
+        let bad = packrat_core::extract(&arc, &d.join("b"), &ExtractOptions { password: Some("wrong".into()), ..Default::default() }, &mut Quiet);
+        assert!(matches!(bad, Err(Error::Password { .. })), "{f:?} {hide}: wrong password -> {bad:?}");
+        assert!(!d.join("b").exists() || fs::read_dir(d.join("b/Sample Folder")).map(|r| r.filter_map(|e| e.ok()).all(|e| !e.file_name().to_string_lossy().ends_with("partial"))).unwrap_or(true));
+        let dest = d.join("c");
+        packrat_core::extract(&arc, &dest, &ExtractOptions { password: Some("corr3ct hörse".into()), ..Default::default() }, &mut Quiet).unwrap();
+        assert_eq!(snapshot(&dest.join("Sample Folder")), without_junk(snapshot(&src)), "{f:?} {hide}");
+        if hide {
+            assert!(matches!(packrat_core::list(&arc, None), Err(Error::Password { .. })), "names hidden without the password");
+        }
+    }
+}
+
+/// Hand-made hostile archives: nothing may land outside the target folder.
+#[test]
+fn malicious_paths_stay_inside() {
+    let d = scratch("evil");
+    let outside = d.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    // ZIP with ../, absolute, and symlink-then-write-through-it entries
+    let zpath = d.join("evil.zip");
+    {
+        let mut z = zip::ZipWriter::new(fs::File::create(&zpath).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("../outside/dotdot.txt", o).unwrap();
+        std::io::Write::write_all(&mut z, b"x").unwrap();
+        z.start_file(format!("{}/absolute.txt", outside.display()), o).unwrap();
+        std::io::Write::write_all(&mut z, b"x").unwrap();
+        z.add_symlink("escape", outside.display().to_string(), o).unwrap();
+        z.start_file("escape/through-link.txt", o).unwrap();
+        std::io::Write::write_all(&mut z, b"x").unwrap();
+        z.start_file("fine.txt", o).unwrap();
+        std::io::Write::write_all(&mut z, b"ok").unwrap();
+        z.finish().unwrap();
+    }
+    // tar with ../ (written raw: the tar builder would refuse it)
+    let tpath = d.join("evil.tar");
+    {
+        let mut b = tar::Builder::new(fs::File::create(&tpath).unwrap());
+        let mut h = tar::Header::new_gnu();
+        h.as_gnu_mut().unwrap().name[..22].copy_from_slice(b"../outside/tardots.txt");
+        h.set_size(1);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append(&h, &b"x"[..]).unwrap();
+        b.finish().unwrap();
+    }
+    for a in [&zpath, &tpath] {
+        let dest = d.join(format!("dest-{}", a.extension().unwrap().to_string_lossy()));
+        let s = packrat_core::extract(a, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+        assert!(!s.refused.is_empty(), "{}: unsafe items reported", a.display());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{}: nothing written outside", a.display());
+    }
+    assert_eq!(fs::read(d.join("dest-zip/fine.txt")).unwrap(), b"ok");
+    // the symlink itself may exist (as a link), but nothing was written through it
+    assert!(!outside.join("through-link.txt").exists());
+}
+
+struct Answer(Conflict, usize);
+impl Observer for Answer {
+    fn conflict(&mut self, _p: &Path, _e: &Entry) -> Conflict {
+        self.1 += 1;
+        self.0
+    }
+}
+
+#[test]
+fn conflicts_replace_skip_keep_both() {
+    let d = scratch("conflict");
+    let src = make_tree(&d);
+    let arc = d.join("a.zip");
+    packrat_core::create(&arc, &[src], &CreateOptions::default(), &mut Quiet).unwrap();
+    let dest = d.join("x");
+    packrat_core::extract(&arc, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+    fs::write(dest.join("Sample Folder/hello.txt"), "changed").unwrap();
+    let mut skip = Answer(Conflict::Skip, 0);
+    let s = packrat_core::extract(&arc, &dest, &ExtractOptions::default(), &mut skip).unwrap();
+    assert!(skip.1 > 0 && s.skipped == skip.1 as u64);
+    assert_eq!(fs::read_to_string(dest.join("Sample Folder/hello.txt")).unwrap(), "changed");
+    packrat_core::extract(&arc, &dest, &ExtractOptions { overwrite: Overwrite::Rename, ..Default::default() }, &mut Quiet).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("Sample Folder/hello 2.txt")).unwrap(), "hello world\n");
+    packrat_core::extract(&arc, &dest, &ExtractOptions { overwrite: Overwrite::Replace, ..Default::default() }, &mut Quiet).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("Sample Folder/hello.txt")).unwrap(), "hello world\n");
+    let mut cancel = Answer(Conflict::Cancel, 0);
+    assert!(matches!(packrat_core::extract(&arc, &dest, &ExtractOptions::default(), &mut cancel), Err(Error::Cancelled)));
+}
+
+/// Cancels after a number of progress reports (progress may count compressed bytes).
+struct CancelAfter(u64);
+impl Observer for CancelAfter {
+    fn progress(&mut self, _done: u64, _t: u64, _n: &str) {
+        self.0 = self.0.saturating_sub(1);
+    }
+    fn cancelled(&mut self) -> bool {
+        self.0 == 0
+    }
+}
+
+fn partials(p: &Path) -> usize {
+    let mut n = 0;
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".packrat-partial") {
+                n += 1;
+            }
+            if e.path().is_dir() {
+                n += partials(&e.path());
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn cancelling_leaves_nothing_half_done() {
+    let d = scratch("cancel");
+    let src = d.join("big");
+    fs::create_dir_all(&src).unwrap();
+    for i in 0..5 {
+        fs::write(src.join(format!("f{i}.bin")), vec![i as u8; 3_000_000]).unwrap();
+    }
+    for f in ALL {
+        let arc = d.join(format!("c.{}", f.extension()));
+        let r = packrat_core::create(&arc, &[src.clone()], &CreateOptions { format: f, level: 1, ..Default::default() }, &mut CancelAfter(3));
+        assert!(matches!(r, Err(Error::Cancelled)), "{f:?} create: {r:?}");
+        assert!(!arc.exists() && partials(&d) == 0, "{f:?}: no archive or partial file left");
+        packrat_core::create(&arc, &[src.clone()], &CreateOptions { format: f, level: 1, ..Default::default() }, &mut Quiet).unwrap();
+        let dest = d.join(format!("x-{}", f.extension()));
+        let r = packrat_core::extract(&arc, &dest, &ExtractOptions::default(), &mut CancelAfter(3));
+        assert!(matches!(r, Err(Error::Cancelled)), "{f:?} extract: {r:?}");
+        assert_eq!(partials(&dest), 0, "{f:?}: no half-written file left");
+    }
+}
+
+#[test]
+fn damaged_archives_are_caught() {
+    for f in [Format::Zip, Format::SevenZ, Format::TarGz, Format::TarXz] {
+        let d = scratch(&format!("dmg-{}", f.extension()));
+        let src = make_tree(&d);
+        let arc = d.join(format!("a.{}", f.extension()));
+        packrat_core::create(&arc, &[src], &CreateOptions { format: f, level: 1, ..Default::default() }, &mut Quiet).unwrap();
+        let mut b = fs::read(&arc).unwrap();
+        let mid = b.len() / 2;
+        for x in &mut b[mid..mid + 16] {
+            *x ^= 0x5A;
+        }
+        fs::write(&arc, b).unwrap();
+        let r = packrat_core::test(&arc, None, &mut Quiet);
+        assert!(r.is_err(), "{f:?}: damage must be reported, got {r:?}");
+    }
+}
+
+fn have(tool: &str) -> bool {
+    Command::new("/usr/bin/which").arg(tool).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+#[test]
+fn macos_tools_read_ours_and_we_read_theirs() {
+    let d = scratch("interop");
+    let src = make_tree(&d);
+    // ours -> unzip / tar
+    let z = d.join("ours.zip");
+    packrat_core::create(&z, &[src.clone()], &CreateOptions::default(), &mut Quiet).unwrap();
+    if have("unzip") {
+        let out = Command::new("unzip").args(["-q", "-d"]).arg(d.join("by-unzip")).arg(&z).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(without_junk(snapshot(&d.join("by-unzip/Sample Folder"))).len(), without_junk(snapshot(&src)).len());
+        assert_eq!(fs::read(d.join("by-unzip/Sample Folder/sub/deeper/data.bin")).unwrap(), fs::read(src.join("sub/deeper/data.bin")).unwrap());
+    }
+    for f in [Format::TarGz, Format::TarBz2, Format::TarXz] {
+        let a = d.join(format!("ours.{}", f.extension()));
+        packrat_core::create(&a, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        let dest = d.join(format!("by-tar-{}", f.extension()));
+        fs::create_dir_all(&dest).unwrap();
+        let st = Command::new("/usr/bin/tar").arg("-xf").arg(&a).arg("-C").arg(&dest).status().unwrap();
+        assert!(st.success(), "{f:?}");
+        assert_eq!(snapshot(&dest.join("Sample Folder")), without_junk(snapshot(&src)), "{f:?} via /usr/bin/tar");
+    }
+    // theirs -> ours (ditto zip with Mac extras, bsdtar)
+    let dz = d.join("ditto.zip");
+    assert!(Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(&src).arg(&dz).status().unwrap().success());
+    let dest = d.join("from-ditto");
+    packrat_core::extract(&dz, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+    assert_eq!(fs::read(dest.join("Sample Folder/sub/deeper/data.bin")).unwrap(), fs::read(src.join("sub/deeper/data.bin")).unwrap());
+    let bt = d.join("bsd.tar.gz");
+    assert!(Command::new("/usr/bin/tar").arg("-czf").arg(&bt).arg("-C").arg(&d).arg("Sample Folder").status().unwrap().success());
+    let dest = d.join("from-bsdtar");
+    packrat_core::extract(&bt, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+    // Apple's tar adds ._ files for Mac extras: compare without Mac bookkeeping on both sides
+    assert_eq!(without_junk(snapshot(&dest.join("Sample Folder"))), without_junk(snapshot(&src)), "bsdtar archive");
+}
+
+#[test]
+fn rar_is_never_created() {
+    let d = scratch("rar");
+    let src = make_tree(&d);
+    let r = packrat_core::create(&d.join("x.rar"), &[src], &CreateOptions { format: Format::Rar, ..Default::default() }, &mut Quiet);
+    assert!(matches!(r, Err(Error::Unsupported(_))));
+}

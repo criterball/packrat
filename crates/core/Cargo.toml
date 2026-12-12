@@ -1,0 +1,21 @@
+[package]
+name = "packrat-core"
+description = "PackRat archive engine: list, test, extract and create archives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zip = { version = "9", default-features = false, features = ["deflate", "bzip2", "zstd", "lzma", "aes-crypto", "time"] }
+sevenz-rust2 = { version = "0.28", features = ["aes256", "compress"] }
+tar = "0.4"
+flate2 = "1"
+bzip2 = "0.6"
+liblzma = "0.4"
+zstd = "0.14"
+libc = "0.2"
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
