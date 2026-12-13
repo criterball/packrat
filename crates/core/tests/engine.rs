@@ -319,3 +319,110 @@ fn rar_is_never_created() {
     let r = packrat_core::create(&d.join("x.rar"), &[src], &CreateOptions { format: Format::Rar, ..Default::default() }, &mut Quiet);
     assert!(matches!(r, Err(Error::Unsupported(_))));
 }
+
+#[test]
+fn solid_7z_is_much_smaller_for_many_similar_files() {
+    let d = scratch("solid");
+    let src = d.join("logs");
+    fs::create_dir_all(&src).unwrap();
+    for i in 0..400 {
+        let text: String = (0..200).map(|k| format!("2026-12-13 10:{:02}:{:02} service {} request ok id={}\n", k % 60, i % 60, i % 7, k)).collect();
+        fs::write(src.join(format!("log{i:03}.txt")), text).unwrap();
+    }
+    let solid = d.join("logs.7z");
+    packrat_core::create(&solid, &[src.clone()], &CreateOptions { format: Format::SevenZ, ..Default::default() }, &mut Quiet).unwrap();
+    let zip = d.join("logs.zip"); // ZIP compresses each file on its own
+    packrat_core::create(&zip, &[src.clone()], &CreateOptions::default(), &mut Quiet).unwrap();
+    let (s, z) = (fs::metadata(&solid).unwrap().len(), fs::metadata(&zip).unwrap().len());
+    println!("400 similar files: solid 7z {s} bytes, zip {z} bytes");
+    assert!(s * 3 < z, "solid 7z should be far smaller than per-file ZIP ({s} vs {z})");
+    let dest = d.join("x");
+    packrat_core::extract(&solid, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+    assert_eq!(snapshot(&dest.join("logs")), snapshot(&src));
+}
+
+fn xattr(p: &Path, name: &str) -> Option<Vec<u8>> {
+    let out = Command::new("/usr/bin/xattr").args(["-px", name]).arg(p).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let hex: String = String::from_utf8_lossy(&out.stdout).split_whitespace().collect();
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect()
+}
+
+#[test]
+fn mac_extras_come_back_from_ditto_and_apple_tar_archives() {
+    let d = scratch("macextras");
+    let src = d.join("Docs");
+    fs::create_dir_all(&src).unwrap();
+    let f = src.join("report.txt");
+    fs::write(&f, "report\n").unwrap();
+    let set = |name: &str, hex: &str| assert!(Command::new("/usr/bin/xattr").args(["-wx", name, hex]).arg(&f).status().unwrap().success());
+    set("com.example.custom", "68656c6c6f"); // "hello"
+    set("com.apple.metadata:_kMDItemUserTags", "62706c697374303031"); // any bytes will do
+    set("com.apple.ResourceFork", "5253524344415441"); // "RSRCDATA"
+    let want = |p: &Path| {
+        assert_eq!(xattr(p, "com.example.custom").as_deref(), Some(&b"hello"[..]), "{}", p.display());
+        assert_eq!(xattr(p, "com.apple.metadata:_kMDItemUserTags").as_deref(), Some(&b"bplist001"[..]));
+        assert_eq!(xattr(p, "com.apple.ResourceFork").as_deref(), Some(&b"RSRCDATA"[..]));
+    };
+    want(&f);
+    let dz = d.join("ditto.zip");
+    assert!(Command::new("/usr/bin/ditto").args(["-c", "-k", "--sequesterRsrc", "--keepParent"]).arg(&src).arg(&dz).status().unwrap().success());
+    let bt = d.join("apple.tar.gz");
+    assert!(Command::new("/usr/bin/tar").arg("-czf").arg(&bt).arg("-C").arg(&d).arg("Docs").status().unwrap().success());
+    for a in [&dz, &bt] {
+        let names: Vec<String> = packrat_core::list(a, None).unwrap().into_iter().map(|e| e.name).collect();
+        assert!(names.iter().any(|n| n.contains("._report.txt")), "{}: the archive carries Mac extras {names:?}", a.display());
+        let dest = d.join(format!("x-{}", a.file_name().unwrap().to_string_lossy()));
+        packrat_core::extract(a, &dest, &ExtractOptions::default(), &mut Quiet).unwrap();
+        want(&dest.join("Docs/report.txt"));
+        assert_eq!(fs::read(dest.join("Docs/report.txt")).unwrap(), b"report\n");
+        assert!(!dest.join("__MACOSX").exists() && !dest.join("Docs/._report.txt").exists(), "{}: no stray Mac files", a.display());
+        // switched off: the extras are plain files, as stored
+        let raw = d.join(format!("raw-{}", a.file_name().unwrap().to_string_lossy()));
+        packrat_core::extract(a, &raw, &ExtractOptions { mac_extras: false, ..Default::default() }, &mut Quiet).unwrap();
+        assert!(raw.join("__MACOSX/Docs/._report.txt").exists() || raw.join("Docs/._report.txt").exists());
+    }
+}
+
+fn rar_data(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/rar").join(name)
+}
+
+#[test]
+fn rar_extract_only_through_the_helper() {
+    // the helper is built next to the tests' binaries (cargo builds the whole workspace)
+    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/packrat-unrar");
+    if !helper.exists() {
+        eprintln!("packrat-unrar not built; skipping");
+        return;
+    }
+    std::env::set_var("PACKRAT_UNRAR", &helper);
+    let d = scratch("rar");
+    assert_eq!(packrat_core::detect(&rar_data("solid.rar")).unwrap(), Format::Rar);
+    let names: Vec<String> = packrat_core::list(&rar_data("solid.rar"), None).unwrap().into_iter().map(|e| e.name).collect();
+    assert!(!names.is_empty());
+    let s = packrat_core::extract(&rar_data("solid.rar"), &d.join("solid"), &ExtractOptions::default(), &mut Quiet).unwrap();
+    assert_eq!(s.files as usize, names.len());
+    for n in &names {
+        assert!(d.join("solid").join(n).exists(), "{n}");
+    }
+    assert!(fs::read_dir(d.join("solid")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".packrat-rar")), "work folder removed");
+    packrat_core::test(&rar_data("solid.rar"), None, &mut Quiet).unwrap();
+    // passwords
+    let enc = rar_data("crypted.rar");
+    assert!(matches!(packrat_core::extract(&enc, &d.join("e1"), &ExtractOptions::default(), &mut Quiet), Err(Error::Password { wrong: false })));
+    let bad = ExtractOptions { password: Some("nope".into()), ..Default::default() };
+    assert!(matches!(packrat_core::extract(&enc, &d.join("e2"), &bad, &mut Quiet), Err(Error::Password { .. })));
+    let good = ExtractOptions { password: Some("unrar".into()), ..Default::default() };
+    packrat_core::extract(&enc, &d.join("e3"), &good, &mut Quiet).unwrap();
+    assert_eq!(fs::read(d.join("e3/.gitignore")).unwrap().len(), 18);
+    // hidden names need the password even to list
+    assert!(matches!(packrat_core::list(&rar_data("comment-hpw-password.rar"), None), Err(Error::Password { .. })));
+    assert!(!packrat_core::list(&rar_data("comment-hpw-password.rar"), Some("password")).unwrap().is_empty());
+    // unicode names, and conflicts as for every format
+    packrat_core::extract(&rar_data("unicode.rar"), &d.join("u"), &ExtractOptions::default(), &mut Quiet).unwrap();
+    let again = packrat_core::extract(&rar_data("unicode.rar"), &d.join("u"), &ExtractOptions { overwrite: Overwrite::Skip, ..Default::default() }, &mut Quiet).unwrap();
+    assert!(again.skipped > 0);
+}

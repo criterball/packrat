@@ -10,12 +10,14 @@ cd "$P"
 export RUSTFLAGS="--remap-path-prefix=$P=. --remap-path-prefix=$HOME=~"
 export MACOSX_DEPLOYMENT_TARGET=11.0
 VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-cargo build --release -p packrat-cli --target aarch64-apple-darwin
-cargo build --release -p packrat-cli --target x86_64-apple-darwin
+cargo build --release -p packrat-cli -p packrat-unrar --target aarch64-apple-darwin
+cargo build --release -p packrat-cli -p packrat-unrar --target x86_64-apple-darwin
 APP="$P/build/PackRat.app"; EXT="$APP/Contents/PlugIns/PackRatFinder.appex"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$EXT/Contents/MacOS" "$P/build/obj"
 # "packrat-engine", not "packrat": Mac disks ignore case, so "packrat" and "PackRat" would be one file
 lipo -create target/aarch64-apple-darwin/release/packrat target/x86_64-apple-darwin/release/packrat -output "$APP/Contents/MacOS/packrat-engine"
+# the separate RAR helper (unRAR licence, extract only) with its licence text
+lipo -create target/aarch64-apple-darwin/release/packrat-unrar target/x86_64-apple-darwin/release/packrat-unrar -output "$APP/Contents/MacOS/packrat-unrar"
 for arch in arm64 x86_64; do
   swiftc -O -target $arch-apple-macos11.0 -o "$P/build/obj/PackRat-$arch" app/Sources/*.swift
   swiftc -O -target $arch-apple-macos11.0 -module-name PackRatFinder -parse-as-library -application-extension \
@@ -26,8 +28,9 @@ lipo -create "$P/build/obj/PackRatFinder-arm64" "$P/build/obj/PackRatFinder-x86_
 sed "s/@VERSION@/$VER/g" app/Info.plist > "$APP/Contents/Info.plist"
 sed "s/@VERSION@/$VER/g" app/Finder/Info.plist > "$EXT/Contents/Info.plist"
 cp LICENSE "$APP/Contents/Resources/"
+cp crates/unrar-helper/UNRAR-LICENSE.txt "$APP/Contents/Resources/"
 codesign -f -s - --entitlements app/Finder/FinderSync.entitlements "$EXT"
-codesign -f -s - "$APP/Contents/MacOS/packrat-engine"
+codesign -f -s - "$APP/Contents/MacOS/packrat-engine" "$APP/Contents/MacOS/packrat-unrar"
 codesign -f -s - "$APP"
 # no local paths inside the programs
 for b in "$APP/Contents/MacOS/"* "$EXT/Contents/MacOS/PackRatFinder"; do

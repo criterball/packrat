@@ -1,0 +1,2 @@
+Sample RAR archives from the unrar crate (https://crates.io/crates/unrar, MIT OR Apache-2.0), data/ folder.
+Passwords: crypted.rar = "unrar", comment-hpw-password.rar = "password" (file names hidden too).

@@ -3,10 +3,12 @@
 //! EXPERIMENTAL — use at your own risk; keep backups.
 //!
 //! Formats: ZIP and 7z (read/write, AES-256 passwords), tar (plain, .gz, .bz2, .xz, .zst) and
-//! single-file .gz/.bz2/.xz/.zst. RAR is recognised but not opened here (the unRAR licence is
-//! not GPL-compatible; RAR extraction will be a separate helper). RAR archives are never created.
+//! single-file .gz/.bz2/.xz/.zst. RAR is extracted through the separate `packrat-unrar` helper
+//! (the unRAR licence is not GPL-compatible). RAR archives are never created.
 
 pub mod format;
+mod macextras;
+mod rar;
 mod safe;
 mod sevenz;
 mod streams;
@@ -99,6 +101,7 @@ pub fn list(archive: &Path, password: Option<&str>) -> Result<Vec<Entry>> {
     match detect(archive)? {
         Format::Zip => zipf::list(archive, password),
         Format::SevenZ => sevenz::list(archive, password),
+        Format::Rar => rar::list(archive, password),
         f if f.is_tar() => tarf::list(archive, f),
         f if f.is_single_stream() => streams::list(archive, f),
         f => Err(Error::Unsupported(format!("{} archives", f.name()))),
@@ -135,6 +138,7 @@ fn run_extract(archive: &Path, password: Option<&str>, sink: &mut safe::Sink, ob
     match detect(archive)? {
         Format::Zip => zipf::extract(archive, password, sink, obs),
         Format::SevenZ => sevenz::extract(archive, password, sink, obs),
+        Format::Rar => rar::extract(archive, password, sink, obs),
         f if f.is_tar() => tarf::extract(archive, f, sink, obs),
         f if f.is_single_stream() => streams::extract(archive, f, sink, obs),
         f => Err(Error::Unsupported(format!("{} archives", f.name()))),

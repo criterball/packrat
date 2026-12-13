@@ -37,11 +37,15 @@ pub struct ExtractOptions {
     pub overwrite: Overwrite,
     /// Restore stored Unix permissions (rwx bits only; never set-id). Default true.
     pub restore_permissions: bool,
+    /// Archives made on a Mac keep tags, comments, resource forks… in "._name" / "__MACOSX/"
+    /// entries: put them back onto their files (as Archive Utility does) instead of extracting
+    /// those entries as files. Default true.
+    pub mac_extras: bool,
 }
 
 impl Default for ExtractOptions {
     fn default() -> Self {
-        ExtractOptions { password: None, overwrite: Overwrite::Ask, restore_permissions: true }
+        ExtractOptions { password: None, overwrite: Overwrite::Ask, restore_permissions: true, mac_extras: true }
     }
 }
 
@@ -59,8 +63,10 @@ pub(crate) struct Sink {
     pub(crate) position: Option<Arc<AtomicU64>>,
     symlinks: Vec<(PathBuf, String)>,
     dir_times: Vec<(PathBuf, std::time::SystemTime)>,
-    /// archive name -> where it was written (for hard links in tar)
+    /// archive name -> where it was written (for hard links in tar, and Mac extras)
     written: std::collections::HashMap<String, PathBuf>,
+    /// Mac extras held back until the end: (archive name of the file they belong to, AppleDouble data)
+    apple_double: Vec<(String, Vec<u8>)>,
 }
 
 impl Sink {
@@ -80,6 +86,7 @@ impl Sink {
             symlinks: Vec::new(),
             dir_times: Vec::new(),
             written: Default::default(),
+            apple_double: Vec::new(),
         })
     }
 
@@ -135,6 +142,9 @@ impl Sink {
 
     pub(crate) fn dir(&mut self, e: &Entry, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if self.opts.mac_extras && e.name.trim_start_matches("./").starts_with("__MACOSX") {
+            return Ok(()); // only holds Mac extras, which go onto their files
+        }
         if self.dry {
             self.summary.dirs += 1;
             return Ok(());
@@ -145,6 +155,7 @@ impl Sink {
             return Ok(());
         }
         fs::create_dir_all(&path).map_err(io_err(path.display().to_string()))?;
+        self.written.insert(e.name.trim_end_matches('/').to_string(), path.clone());
         if let Some(t) = e.modified {
             self.dir_times.push((path, t));
         }
@@ -184,6 +195,17 @@ impl Sink {
 
     pub(crate) fn file(&mut self, e: &Entry, r: &mut dyn Read, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if self.opts.mac_extras && !self.dry {
+            if let Some(owner) = crate::macextras::owner_of(&e.name) {
+                if e.size <= crate::macextras::MAX_SIZE {
+                    let mut data = Vec::with_capacity(e.size as usize);
+                    let mut sink = std::io::Cursor::new(&mut data);
+                    self.copy(e, r, &mut sink, obs)?;
+                    self.apple_double.push((owner, data));
+                    return Ok(());
+                }
+            }
+        }
         if self.dry {
             return self.copy(e, r, &mut std::io::sink(), obs).map(|_| {
                 self.summary.files += 1;
@@ -214,7 +236,7 @@ impl Sink {
             set_mtime(&tmp, t);
         }
         fs::rename(&tmp, &path).map_err(io_err(path.display().to_string()))?;
-        self.written.insert(e.name.clone(), path);
+        self.written.insert(e.name.trim_start_matches("./").to_string(), path);
         self.summary.files += 1;
         Ok(())
     }
@@ -234,6 +256,52 @@ impl Sink {
             self.report(obs, &e.name)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn is_dry(&self) -> bool {
+        self.dry
+    }
+
+    pub(crate) fn dest(&self) -> &Path {
+        &self.dest
+    }
+
+    /// Test mode: count an item a helper has checked (RAR).
+    pub(crate) fn count(&mut self, e: &Entry, obs: &mut dyn Observer) -> Result<()> {
+        self.done += e.size;
+        self.summary.bytes += e.size;
+        if !e.is_dir {
+            self.summary.files += 1;
+        }
+        self.report(obs, &e.name)
+    }
+
+    /// A file a helper has already written (`ready`, inside the destination): move it into place
+    /// under the usual rules (safe path, conflicts, permissions, time).
+    pub(crate) fn place(&mut self, e: &Entry, ready: &Path, obs: &mut dyn Observer) -> Result<()> {
+        self.report(obs, &e.name)?;
+        let Some(path) = self.target(e, obs)? else {
+            let _ = fs::remove_file(ready);
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(io_err(parent.display().to_string()))?;
+        }
+        if self.opts.restore_permissions {
+            if let Some(m) = e.mode {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(ready, fs::Permissions::from_mode((m & 0o777) | 0o600));
+            }
+        }
+        if let Some(t) = e.modified {
+            set_mtime(ready, t);
+        }
+        fs::rename(ready, &path).map_err(io_err(path.display().to_string()))?;
+        self.written.insert(e.name.clone(), path);
+        self.done += e.size;
+        self.summary.bytes += e.size;
+        self.summary.files += 1;
+        self.report(obs, &e.name)
     }
 
     /// A symbolic link: created at the very end (so nothing is written through it).
@@ -291,6 +359,16 @@ impl Sink {
             }
             std::os::unix::fs::symlink(&target, &path).map_err(io_err(path.display().to_string()))?;
             self.summary.files += 1;
+        }
+        // Mac extras onto their files (before folder times: this can touch folders too).
+        for (owner, data) in std::mem::take(&mut self.apple_double) {
+            let target = match self.written.get(&owner).cloned() {
+                Some(p) => Some(p),
+                None => self.resolve(&owner).filter(|p| fs::symlink_metadata(p).is_ok()),
+            };
+            if let Some(p) = target {
+                crate::macextras::apply(&p, &data);
+            }
         }
         // Folder times last (writing into a folder changes its time), deepest first.
         self.dir_times.sort_by_key(|(p, _)| std::cmp::Reverse(p.components().count()));

@@ -15,6 +15,7 @@ bzip2 = "0.6"
 liblzma = "0.4"
 zstd = "0.14"
 libc = "0.2"
+serde_json = "1"
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate"] }

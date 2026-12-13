@@ -4,7 +4,7 @@
 //! in the upper 16 bits; a symlink's data is its target.
 
 use crate::safe::Sink;
-use crate::walk::{Item, ProgressReader};
+use crate::walk::Item;
 use crate::{io_err, CreateOptions, Entry, Error, Observer, Result};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, EncoderConfiguration, EncoderMethod, NtTime, Password};
@@ -48,6 +48,17 @@ pub(crate) fn list(path: &Path, password: Option<&str>) -> Result<Vec<Entry>> {
     Ok(r.archive().files.iter().filter(|f| !f.is_anti_item).map(entry_of).collect())
 }
 
+/// With a password given, data that does not decode means the password is wrong (7-Zip: "Wrong
+/// password?"). Errors writing to disk stay what they are.
+fn wrong_password(e: Error, password: Option<&str>) -> Error {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    match e {
+        Error::Format(_) if password.is_some() => Error::Password { wrong: true },
+        Error::Io(io, _) if password.is_some() && matches!(io.kind(), UnexpectedEof | InvalidData) => Error::Password { wrong: true },
+        other => other,
+    }
+}
+
 pub(crate) fn extract(path: &Path, password: Option<&str>, sink: &mut Sink, obs: &mut dyn Observer) -> Result<()> {
     let mut r = ArchiveReader::open(path, pw(password)).map_err(|e| serr(e, &path.display().to_string()))?;
     sink.total = r.archive().files.iter().map(|f| f.size()).sum();
@@ -79,15 +90,61 @@ pub(crate) fn extract(path: &Path, password: Option<&str>, sink: &mut Sink, obs:
     if let Some(f) = failure {
         // With a password given, data that does not decode means the password is wrong (7-Zip:
         // "Wrong password?"); errors writing to disk stay what they are.
-        return Err(match f {
-            Error::Format(_) if password.is_some() => Error::Password { wrong: true },
-            other => other,
-        });
+        return Err(wrong_password(f, password));
     }
-    res.map_err(|e| match serr(e, &path.display().to_string()) {
-        Error::Format(_) if password.is_some() => Error::Password { wrong: true },
-        other => other,
-    })
+    res.map_err(|e| wrong_password(serr(e, &path.display().to_string()), password))
+}
+
+/// Progress shared by the readers of one solid block.
+struct Shared<'o> {
+    obs: &'o mut dyn Observer,
+    done: u64,
+    total: u64,
+    cancelled: bool,
+}
+
+/// Opens its file only when the encoder reaches it (a solid block may hold thousands of files).
+struct LazyFile<'a, 'o> {
+    path: std::path::PathBuf,
+    name: String,
+    file: Option<std::fs::File>,
+    shared: &'a std::cell::RefCell<Shared<'o>>,
+}
+
+impl std::io::Read for LazyFile<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.file.is_none() {
+            self.file = Some(std::fs::File::open(&self.path)?);
+        }
+        let n = self.file.as_mut().unwrap().read(buf)?;
+        let mut s = self.shared.borrow_mut();
+        s.done += n as u64;
+        let (done, total) = (s.done, s.total);
+        s.obs.progress(done, total, &self.name);
+        if s.obs.cancelled() {
+            s.cancelled = true;
+            return Err(std::io::Error::other("packrat: cancelled"));
+        }
+        if n == 0 {
+            self.file = None; // finished: close it
+        }
+        Ok(n)
+    }
+}
+
+/// Files go into solid blocks of up to this many bytes (7-Zip uses large solid blocks too).
+const SOLID_BLOCK: u64 = 1 << 30;
+
+fn entry_for(it: &Item) -> ArchiveEntry {
+    let mut e = if it.is_dir { ArchiveEntry::new_directory(&it.name) } else { ArchiveEntry::new_file(&it.name) };
+    if let Ok(t) = NtTime::try_from(it.modified) {
+        e.last_modified_date = t;
+        e.has_last_modified_date = true;
+    }
+    let kind = if it.is_dir { 0o040000 } else if it.symlink.is_some() { S_IFLNK } else { 0o100000 };
+    e.windows_attributes = UNIX_EXT | ((kind | it.mode) << 16) | if it.is_dir { 0x10 } else { 0x20 };
+    e.has_windows_attributes = true;
+    e
 }
 
 pub(crate) fn create(tmp: &Path, items: &[Item], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<()> {
@@ -99,30 +156,36 @@ pub(crate) fn create(tmp: &Path, items: &[Item], opts: &CreateOptions, obs: &mut
     methods.push(if opts.level == 0 { EncoderMethod::COPY.into() } else { Lzma2Options::from_level(opts.level.clamp(1, 9)).into() });
     w.set_content_methods(methods);
     w.set_encrypt_header(opts.password.is_some() && opts.encrypt_names);
-    let total: u64 = items.iter().map(|i| i.size).sum();
-    let mut done = 0u64;
-    for it in items {
-        let mut e = if it.is_dir { ArchiveEntry::new_directory(&it.name) } else { ArchiveEntry::new_file(&it.name) };
-        if let Ok(t) = NtTime::try_from(it.modified) {
-            e.last_modified_date = t;
-            e.has_last_modified_date = true;
-        }
-        let kind = if it.is_dir { 0o040000 } else if it.symlink.is_some() { S_IFLNK } else { 0o100000 };
-        e.windows_attributes = UNIX_EXT | ((kind | it.mode) << 16) | if it.is_dir { 0x10 } else { 0x20 };
-        e.has_windows_attributes = true;
-        let res = if it.is_dir {
-            w.push_archive_entry::<&[u8]>(e, None)
-        } else if let Some(t) = &it.symlink {
-            w.push_archive_entry(e, Some(t.as_bytes()))
-        } else {
-            let src = std::fs::File::open(&it.path).map_err(io_err(it.path.display().to_string()))?;
-            let r = ProgressReader { inner: src, done: &mut done, total, name: &it.name, obs };
-            w.push_archive_entry(e, Some(r))
+    // Folders, empty files and links: stored on their own.
+    for it in items.iter().filter(|i| i.is_dir || i.size == 0 || i.symlink.is_some()) {
+        let res = match &it.symlink {
+            Some(t) => w.push_archive_entry(entry_for(it), Some(t.as_bytes())),
+            None => w.push_archive_entry::<&[u8]>(entry_for(it), None),
         };
-        if obs.cancelled() {
+        res.map_err(|e| serr(e, &it.name))?;
+    }
+    // Files with data: solid blocks.
+    let files: Vec<&Item> = items.iter().filter(|i| !i.is_dir && i.size > 0 && i.symlink.is_none()).collect();
+    let shared = std::cell::RefCell::new(Shared { obs, done: 0, total: files.iter().map(|i| i.size).sum(), cancelled: false });
+    let mut start = 0;
+    while start < files.len() {
+        let mut end = start;
+        let mut bytes = 0u64;
+        while end < files.len() && (end == start || bytes + files[end].size <= SOLID_BLOCK) {
+            bytes += files[end].size;
+            end += 1;
+        }
+        let entries: Vec<ArchiveEntry> = files[start..end].iter().map(|i| entry_for(i)).collect();
+        let readers: Vec<sevenz_rust2::SourceReader<LazyFile>> = files[start..end]
+            .iter()
+            .map(|i| LazyFile { path: i.path.clone(), name: i.name.clone(), file: None, shared: &shared }.into())
+            .collect();
+        let res = w.push_archive_entries(entries, readers);
+        if shared.borrow().cancelled {
             return Err(Error::Cancelled);
         }
-        res.map_err(|e| serr(e, &it.name))?;
+        res.map_err(|e| serr(e, &files[start].name))?;
+        start = end;
     }
     w.finish().map_err(io_err("finishing the archive"))?;
     Ok(())
