@@ -74,15 +74,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Files opened with PackRat (double-click, Open With, dropped on the Dock icon).
     func application(_ sender: NSApplication, open urls: [URL]) {
         gotWork = true
-        handle(files: urls)
+        // Open With / Dock icon: archives open in the browser (like 7-Zip); other files are compressed
+        urls.filter(isArchive).forEach(browse)
+        let others = urls.filter { !isArchive($0) }
+        if !others.isEmpty { addDialog(others) }
     }
 
-    /// Archives are extracted (to a folder next to them); anything else is offered for compressing.
+    /// Dropped on the main window: archives are extracted (next to themselves), anything else is
+    /// offered for compressing.
     func handle(files urls: [URL]) {
         let archives = urls.filter(isArchive)
         let others = urls.filter { !isArchive($0) }
         for a in archives { enqueue(.extract(a, dest: .toFolder)) }
         if !others.isEmpty { addDialog(others) }
+    }
+
+    private var browsers: [BrowserWindow] = []
+
+    /// Open an archive in the browser (like 7-Zip's file manager).
+    func browse(_ a: URL) {
+        browsers.removeAll { !$0.window.isVisible }
+        let b = BrowserWindow(archive: a, app: self)
+        browsers.append(b)
+        b.show()
     }
 
     @objc func handleURL(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
@@ -111,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 files.filter(isArchive).forEach { enqueue(.extract($0, dest: .folder(d))) }
             }
         case .test: files.filter(isArchive).forEach { enqueue(.test($0)) }
+        case .openArchive: files.filter(isArchive).forEach(browse)
         case .addDialog: addDialog(files)
         case .addZip, .add7z:
             let ext = action == .addZip ? "zip" : "7z"
@@ -127,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let s = w.run() { enqueue(.add(files, s)) }
     }
 
-    private func enqueue(_ j: Job) {
+    func enqueue(_ j: Job) {
         queue.append(j)
         runNext()
     }
@@ -149,7 +164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Started for a job from Finder: quit when everything is done (like 7-Zip's windows).
     private func quitIfIdle() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            if self.current == nil && self.queue.isEmpty && !(self.mainWindow?.window.isVisible ?? false) && NSApp.modalWindow == nil {
+            let browsing = self.browsers.contains { $0.window.isVisible }
+            if self.current == nil && self.queue.isEmpty && !browsing && !(self.mainWindow?.window.isVisible ?? false) && NSApp.modalWindow == nil {
                 NSApp.terminate(nil)
             }
         }
@@ -196,7 +212,7 @@ final class DropView: NSView {
 
 final class MainWindow: ThemedWindow {
     private weak var app: AppDelegate?
-    private let finderStatus = label("", size: 12)
+    private let finderStatus = label("", size: 13)
     private let finderButton = NSButton(title: "", target: nil, action: nil)
 
     init(app: AppDelegate) {
@@ -207,9 +223,12 @@ final class MainWindow: ThemedWindow {
         let drop = DropView(frame: .zero)
         drop.onDrop = { [weak app] urls in app?.handle(files: urls) }
         let hint = label("Drop files here", size: 17, bold: true, color: .secondaryLabelColor)
-        let hint2 = label("Archives are extracted next to themselves — anything else is compressed.", size: 12, color: .secondaryLabelColor)
+        let hint2 = label("Archives are extracted next to themselves.\nEverything else is compressed.", size: 14, color: .secondaryLabelColor, wrap: 400)
+        hint2.alignment = .center
         let inner = NSStackView(views: [hint, hint2])
         inner.orientation = .vertical
+        inner.alignment = .centerX
+        inner.spacing = 8
         inner.translatesAutoresizingMaskIntoConstraints = false
         drop.addSubview(inner)
         NSLayoutConstraint.activate([inner.centerXAnchor.constraint(equalTo: drop.centerXAnchor), inner.centerYAnchor.constraint(equalTo: drop.centerYAnchor)])
@@ -219,7 +238,7 @@ final class MainWindow: ThemedWindow {
         finderButton.target = self
         finderButton.action = #selector(toggleFinder)
         let finderRow = NSStackView(views: [finderStatus, NSView(), finderButton])
-        let warn = label("EXPERIMENTAL — keep backups of anything important.", size: 11, color: .systemRed)
+        let warn = label("EXPERIMENTAL — keep backups of anything important.", size: 12.5, color: .systemRed, wrap: 460)
         let stack = NSStackView(views: [drop, buttons, finderRow, warn])
         stack.orientation = .vertical
         stack.alignment = .leading

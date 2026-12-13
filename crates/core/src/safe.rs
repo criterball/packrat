@@ -41,11 +41,16 @@ pub struct ExtractOptions {
     /// entries: put them back onto their files (as Archive Utility does) instead of extracting
     /// those entries as files. Default true.
     pub mac_extras: bool,
+    /// Extract only these items (archive names; a folder includes everything in it). Empty = all.
+    pub only: Vec<String>,
+    /// Remove this folder prefix from names when writing ("Holiday/Day 1/x" -> "Day 1/x" with
+    /// base "Holiday"): extracting from inside a folder of the archive, as in a file manager.
+    pub base: Option<String>,
 }
 
 impl Default for ExtractOptions {
     fn default() -> Self {
-        ExtractOptions { password: None, overwrite: Overwrite::Ask, restore_permissions: true, mac_extras: true }
+        ExtractOptions { password: None, overwrite: Overwrite::Ask, restore_permissions: true, mac_extras: true, only: Vec::new(), base: None }
     }
 }
 
@@ -99,8 +104,37 @@ impl Sink {
         Ok(())
     }
 
+    /// Is this item part of the selection (`only`)? Mac extras follow their files.
+    pub(crate) fn wanted(&self, name: &str) -> bool {
+        if self.opts.only.is_empty() {
+            return true;
+        }
+        let n = name.trim_start_matches("./").trim_end_matches('/');
+        let n = crate::macextras::owner_of(n).unwrap_or_else(|| n.to_string());
+        self.opts.only.iter().any(|o| {
+            let o = o.trim_end_matches('/');
+            n == o || n.starts_with(&format!("{o}/"))
+        })
+    }
+
     /// Where an archive path goes, or None if it is unsafe (recorded in the summary).
     fn resolve(&mut self, name: &str) -> Option<PathBuf> {
+        let stripped;
+        let name = match &self.opts.base {
+            Some(b) if !b.is_empty() => {
+                let b = format!("{}/", b.trim_end_matches('/'));
+                let n = name.trim_start_matches("./");
+                let n = n.strip_prefix("__MACOSX/").map(|r| r.to_string()).unwrap_or_else(|| n.to_string());
+                match n.strip_prefix(&b) {
+                    Some(rest) => {
+                        stripped = rest.to_string();
+                        stripped.as_str()
+                    }
+                    None => name,
+                }
+            }
+            _ => name,
+        };
         // Archives made on Windows sometimes use '\' as separator.
         let name = if name.contains('\\') && !name.contains('/') { name.replace('\\', "/") } else { name.to_string() };
         if name.contains('\0') {
@@ -142,6 +176,9 @@ impl Sink {
 
     pub(crate) fn dir(&mut self, e: &Entry, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if !self.wanted(&e.name) {
+            return Ok(());
+        }
         if self.opts.mac_extras && e.name.trim_start_matches("./").starts_with("__MACOSX") {
             return Ok(()); // only holds Mac extras, which go onto their files
         }
@@ -195,6 +232,9 @@ impl Sink {
 
     pub(crate) fn file(&mut self, e: &Entry, r: &mut dyn Read, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if !self.wanted(&e.name) {
+            return self.copy(e, r, &mut std::io::sink(), obs); // read past it (streamed formats)
+        }
         if self.opts.mac_extras && !self.dry {
             if let Some(owner) = crate::macextras::owner_of(&e.name) {
                 if e.size <= crate::macextras::MAX_SIZE {
@@ -280,6 +320,10 @@ impl Sink {
     /// under the usual rules (safe path, conflicts, permissions, time).
     pub(crate) fn place(&mut self, e: &Entry, ready: &Path, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if !self.wanted(&e.name) {
+            let _ = fs::remove_file(ready);
+            return Ok(());
+        }
         let Some(path) = self.target(e, obs)? else {
             let _ = fs::remove_file(ready);
             return Ok(());
@@ -307,6 +351,9 @@ impl Sink {
     /// A symbolic link: created at the very end (so nothing is written through it).
     pub(crate) fn symlink(&mut self, e: &Entry, target: String, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if !self.wanted(&e.name) {
+            return Ok(());
+        }
         if self.dry {
             self.summary.files += 1;
             return Ok(());
@@ -323,6 +370,9 @@ impl Sink {
     /// A hard link to an item extracted earlier (tar).
     pub(crate) fn hardlink(&mut self, e: &Entry, target_name: &str, obs: &mut dyn Observer) -> Result<()> {
         self.report(obs, &e.name)?;
+        if !self.wanted(&e.name) {
+            return Ok(());
+        }
         if self.dry {
             self.summary.files += 1;
             return Ok(());

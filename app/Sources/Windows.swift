@@ -2,8 +2,13 @@
 // PackRat's windows: progress, the "Add to archive" window, questions and messages.
 import Cocoa
 
-func label(_ s: String, size: CGFloat = 13, bold: Bool = false, color: NSColor = .labelColor) -> NSTextField {
-    let l = NSTextField(labelWithString: s)
+/// A text label. `wrap`: break into several lines at this width instead of running on.
+func label(_ s: String, size: CGFloat = 13, bold: Bool = false, color: NSColor = .labelColor, wrap: CGFloat? = nil) -> NSTextField {
+    let l = wrap == nil ? NSTextField(labelWithString: s) : NSTextField(wrappingLabelWithString: s)
+    if let w = wrap {
+        l.preferredMaxLayoutWidth = w
+        l.widthAnchor.constraint(lessThanOrEqualToConstant: w).isActive = true
+    }
     l.font = bold ? .boldSystemFont(ofSize: size) : .systemFont(ofSize: size)
     l.textColor = color
     if color == .secondaryLabelColor { l.identifier = secondaryID }
@@ -18,9 +23,9 @@ func formatBytes(_ n: Int64) -> String {
 // MARK: progress
 
 final class ProgressWindow: ThemedWindow, NSWindowDelegate {
-    private let file = label("Preparing…", size: 12, color: .secondaryLabelColor)
+    private let file = label("Preparing…", size: 13, color: .secondaryLabelColor)
     private let bar = NSProgressIndicator()
-    private let time = label("", size: 11, color: .secondaryLabelColor)
+    private let time = label("", size: 12.5, color: .secondaryLabelColor)
     private let onCancel: () -> Void
 
     init(title: String, onCancel: @escaping () -> Void) {
@@ -173,8 +178,8 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
     private let pw1 = NSSecureTextField()
     private let pw2 = NSSecureTextField()
     private let encryptNames = NSButton(checkboxWithTitle: "Encrypt file names", target: nil, action: nil)
-    private let keepMac = NSButton(checkboxWithTitle: "Include Mac files (.DS_Store, ._ files)", target: nil, action: nil)
-    private let note = label("", size: 11, color: .secondaryLabelColor)
+    private let keepMac = NSButton(checkboxWithTitle: "Include Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
+    private let note = label("", size: 12.5, color: .secondaryLabelColor, wrap: 300)
     private var result: AddSettings?
 
     static let formats: [(String, String)] = [("zip", "ZIP — opens everywhere"), ("7z", "7z — smallest"), ("tar.gz", "tar.gz"),

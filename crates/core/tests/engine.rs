@@ -426,3 +426,23 @@ fn rar_extract_only_through_the_helper() {
     let again = packrat_core::extract(&rar_data("unicode.rar"), &d.join("u"), &ExtractOptions { overwrite: Overwrite::Skip, ..Default::default() }, &mut Quiet).unwrap();
     assert!(again.skipped > 0);
 }
+
+#[test]
+fn extracting_selected_items_from_inside_a_folder() {
+    for f in [Format::Zip, Format::SevenZ, Format::TarGz] {
+        let d = scratch(&format!("only-{}", f.extension()));
+        let src = make_tree(&d);
+        let arc = d.join(format!("a.{}", f.extension()));
+        packrat_core::create(&arc, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        let dest = d.join("x");
+        let o = ExtractOptions {
+            only: vec!["Sample Folder/sub".into(), "Sample Folder/hello.txt".into()],
+            base: Some("Sample Folder".into()),
+            ..Default::default()
+        };
+        packrat_core::extract(&arc, &dest, &o, &mut Quiet).unwrap();
+        let got: Vec<String> = snapshot(&dest).into_keys().collect();
+        assert_eq!(got, vec!["hello.txt", "sub", "sub/Café naïve – ü.txt", "sub/deeper", "sub/deeper/data.bin"], "{f:?}");
+        assert_eq!(fs::read(dest.join("sub/deeper/data.bin")).unwrap(), fs::read(src.join("sub/deeper/data.bin")).unwrap());
+    }
+}

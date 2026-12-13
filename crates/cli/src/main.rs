@@ -14,7 +14,7 @@ usage:
   packrat list    <archive> [--password-stdin] [--json]
   packrat test    <archive> [--password-stdin] [--json]
   packrat extract <archive> [-o <folder> | --here | --to-folder] [--overwrite ask|replace|skip|rename]
-                            [--no-mac-extras] [--password-stdin] [--json]
+                            [--only <name>]... [--base <folder>] [--no-mac-extras] [--password-stdin] [--json]
       --here       into the archive's own folder (\"Extract Here\")
       --to-folder  into a new folder named after the archive (\"Extract to name/\"; default)
   packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|gz|bz2|xz|zst]
@@ -147,7 +147,7 @@ fn password(args: &[String], cli: &mut Cli) -> Option<String> {
 
 /// Positional arguments (not flags, not flag values).
 fn positional(args: &[String]) -> Vec<String> {
-    let with_value = ["-o", "--overwrite", "--format", "--level"];
+    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base"];
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -237,7 +237,10 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 "rename" => Overwrite::Rename,
                 _ => Overwrite::Ask,
             };
-            let opts = ExtractOptions { password: pw, overwrite, mac_extras: !args.iter().any(|a| a == "--no-mac-extras"), ..Default::default() };
+            // --only NAME (repeatable): just these items; --base FOLDER: names relative to it
+            let only: Vec<String> = args.windows(2).filter(|w| w[0] == "--only").map(|w| w[1].clone()).collect();
+            let base = opt(args, "--base").map(str::to_string);
+            let opts = ExtractOptions { password: pw, overwrite, mac_extras: !args.iter().any(|a| a == "--no-mac-extras"), only, base, ..Default::default() };
             let s = packrat_core::extract(&archive, &dest, &opts, cli)?;
             if cli.json {
                 cli.emit(summary_json(&s, Some(&dest)));

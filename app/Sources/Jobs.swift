@@ -10,7 +10,17 @@ enum Action: String {
     case addDialog = "add"
     case addZip = "add-zip"
     case add7z = "add-7z"
-    case open = "open" // double-click / Open With: extract to a folder next to the archive
+    case open = "open" // Open With: extract to a folder next to the archive
+    case openArchive = "open-archive" // the archive browser
+}
+
+/// Part of an archive to extract (archive browser), and what to do afterwards.
+struct Selection {
+    var only: [String] = []
+    var base: String? = nil
+    var password: String? = nil
+    /// Open this file (relative to the destination) when done.
+    var openAfter: String? = nil
 }
 
 /// Settings for a new archive (the "Add to archive" window).
@@ -24,7 +34,7 @@ struct AddSettings {
 }
 
 enum Job {
-    case extract(URL, dest: Dest)
+    case extract(URL, dest: Dest, Selection = Selection())
     case test(URL)
     case add([URL], AddSettings)
 
@@ -36,7 +46,7 @@ enum Job {
 
     var title: String {
         switch self {
-        case .extract(let a, _): return "Extracting \u{201C}\(a.lastPathComponent)\u{201D}"
+        case .extract(let a, _, _): return "Extracting \u{201C}\(a.lastPathComponent)\u{201D}"
         case .test(let a): return "Testing \u{201C}\(a.lastPathComponent)\u{201D}"
         case .add(_, let s): return "Creating \u{201C}\(s.archive.lastPathComponent)\u{201D}"
         }
@@ -89,6 +99,7 @@ final class JobRunner {
     init(_ job: Job) {
         self.job = job
         if case .add(_, let s) = job { password = s.password }
+        if case .extract(_, _, let sel) = job { password = sel.password }
     }
 
     func start() {
@@ -102,8 +113,10 @@ final class JobRunner {
 
     private func args() -> [String] {
         switch job {
-        case .extract(let a, let dest):
+        case .extract(let a, let dest, let sel):
             var x = ["extract", a.path, "--overwrite", "ask"]
+            for o in sel.only { x += ["--only", o] }
+            if let b = sel.base { x += ["--base", b] }
             if !Settings.restoreMacExtras { x.append("--no-mac-extras") }
             switch dest {
             case .here: x.append("--here")
@@ -169,6 +182,9 @@ final class JobRunner {
                 Dialogs.info("Some items were not extracted",
                              "\(refused.count) item(s) had unsafe names (for example \u{201C}../\u{201D} or a path outside the folder) and were skipped for your safety:\n\n" + refused.prefix(8).joined(separator: "\n"))
             }
+            if case .extract(_, .folder(let d), let sel) = job, let f = sel.openAfter {
+                NSWorkspace.shared.open(d.appendingPathComponent(f))
+            }
             if case .test(let a) = job {
                 let files = (result?["files"] as? NSNumber)?.intValue ?? 0
                 Dialogs.info("No errors", "\u{201C}\(a.lastPathComponent)\u{201D} is intact: \(files) file(s) checked.")
@@ -182,7 +198,7 @@ final class JobRunner {
             window?.hide()
             let name: String = {
                 switch job {
-                case .extract(let a, _), .test(let a): return a.lastPathComponent
+                case .extract(let a, _, _), .test(let a): return a.lastPathComponent
                 case .add(_, let s): return s.archive.lastPathComponent
                 }
             }()

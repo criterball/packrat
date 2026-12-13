@@ -25,8 +25,8 @@ final class SettingsWindow: ThemedWindow {
     private let theme = NSPopUpButton()
     private let size = NSPopUpButton()
     private let format = NSPopUpButton()
-    private let skipMac = NSButton(checkboxWithTitle: "Leave out Mac files (.DS_Store, ._ files) when compressing", target: nil, action: nil)
-    private let extras = NSButton(checkboxWithTitle: "Put back Mac extras (tags, comments, resource forks) when extracting", target: nil, action: nil)
+    private let skipMac = NSButton(checkboxWithTitle: "When compressing: leave out Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
+    private let extras = NSButton(checkboxWithTitle: "When extracting: put back Mac extras\n(tags, comments, resource forks)", target: nil, action: nil)
 
     init() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 260), styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -50,7 +50,7 @@ final class SettingsWindow: ThemedWindow {
             [label("New archives:"), format],
             [NSGridCell.emptyContentView, skipMac],
             [NSGridCell.emptyContentView, extras],
-            [NSGridCell.emptyContentView, label("Changes apply straight away.", size: 11, color: .secondaryLabelColor)],
+            [NSGridCell.emptyContentView, label("Changes apply straight away.", size: 12.5, color: .secondaryLabelColor, wrap: 380)],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowSpacing = 10
@@ -93,6 +93,7 @@ EXPERIMENTAL: keep backups of anything important.
 
 THE FINDER MENU
 Right-click files or folders in Finder and choose PackRat:
+• Open Archive — look inside: go into folders, open a file, extract only what you select.
 • Extract Files… — choose a folder to extract into.
 • Extract Here — into the folder the archive is in.
 • Extract to "name/" — into a new folder named after the archive.

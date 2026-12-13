@@ -36,6 +36,7 @@ class FinderSync: FIFinderSync {
         let sub = NSMenu(title: "PackRat")
         func add(_ title: String, _ sel: Selector) { sub.addItem(withTitle: title, action: sel, keyEquivalent: "") }
         if !archives.isEmpty {
+            if archives.count == 1 { add("Open Archive", #selector(openArchive(_:))) }
             add("Extract Files\u{2026}", #selector(extractAsk(_:)))
             add("Extract Here", #selector(extractHere(_:)))
             add(archives.count == 1 ? "Extract to \u{201C}\(stem(archives[0]))/\u{201D}" : "Extract Each to Its Own Folder", #selector(extractTo(_:)))
@@ -53,6 +54,7 @@ class FinderSync: FIFinderSync {
         return menu
     }
 
+    @objc func openArchive(_ s: AnyObject?) { send("open-archive") }
     @objc func extractAsk(_ s: AnyObject?) { send("extract-ask") }
     @objc func extractHere(_ s: AnyObject?) { send("extract-here") }
     @objc func extractTo(_ s: AnyObject?) { send("extract-to") }
