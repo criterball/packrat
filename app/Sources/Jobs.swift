@@ -104,6 +104,7 @@ final class JobRunner {
         switch job {
         case .extract(let a, let dest):
             var x = ["extract", a.path, "--overwrite", "ask"]
+            if !Settings.restoreMacExtras { x.append("--no-mac-extras") }
             switch dest {
             case .here: x.append("--here")
             case .toFolder: x.append("--to-folder")

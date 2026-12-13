@@ -27,6 +27,13 @@ lipo -create "$P/build/obj/PackRat-arm64" "$P/build/obj/PackRat-x86_64" -output 
 lipo -create "$P/build/obj/PackRatFinder-arm64" "$P/build/obj/PackRatFinder-x86_64" -output "$EXT/Contents/MacOS/PackRatFinder"
 sed "s/@VERSION@/$VER/g" app/Info.plist > "$APP/Contents/Info.plist"
 sed "s/@VERSION@/$VER/g" app/Finder/Info.plist > "$EXT/Contents/Info.plist"
+# app icon (our own artwork: tools/make_icon.swift -> assets/icon_1024.png)
+SET="$P/build/AppIcon.iconset"; rm -rf "$SET"; mkdir -p "$SET"
+for sz in 16 32 128 256 512; do
+  sips -z $sz $sz assets/icon_1024.png --out "$SET/icon_${sz}x${sz}.png" >/dev/null
+  sips -z $((sz*2)) $((sz*2)) assets/icon_1024.png --out "$SET/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "$SET" -o "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP/Contents/Resources/"
 cp crates/unrar-helper/UNRAR-LICENSE.txt "$APP/Contents/Resources/"
 codesign -f -s - --entitlements app/Finder/FinderSync.entitlements "$EXT"

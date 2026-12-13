@@ -11,7 +11,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var gotWork = false
     private var mainWindow: MainWindow?
 
+    private var settingsWindow: SettingsWindow?
+    private var helpWindow: HelpWindow?
+
+    @objc func showSettings() {
+        if settingsWindow == nil { settingsWindow = SettingsWindow() }
+        settingsWindow?.show()
+    }
+
+    @objc func showHelp() {
+        if helpWindow == nil { helpWindow = HelpWindow() }
+        helpWindow?.show()
+    }
+
+    @objc func showMainWindow() { showMain() }
+
+    @objc func showAbout() {
+        let credits = NSAttributedString(string: "A free archiver for macOS that works like 7-Zip on Windows.\nEXPERIMENTAL — keep backups.\n\nGNU GPL v3 or later. RAR extraction: unRAR source code by Alexander Roshal (unRAR licence), in a separate helper.",
+                                         attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func compressAsk() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = true
+        p.prompt = "Compress"
+        if p.runModal() == .OK { addDialog(p.urls) }
+    }
+
+    @objc func extractAsk() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.prompt = "Extract"
+        if p.runModal() == .OK { perform(.extractToFolder, p.urls) }
+    }
+
     func applicationWillFinishLaunching(_ n: Notification) {
+        MenuBar.build(target: self)
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURL(_:reply:)),
                                                      forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
     }
@@ -79,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dir = files[0].deletingLastPathComponent()
             var s = AddSettings(archive: freeURL(dir.appendingPathComponent(suggestedBase(files) + "." + ext)))
             s.format = ext
+            s.keepMacFiles = !Settings.skipMacFiles
             enqueue(.add(files, s))
         }
     }
@@ -135,11 +174,13 @@ final class DropView: NSView {
 
     override func draw(_ r: NSRect) {
         let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 14, yRadius: 14)
-        (hot ? NSColor.controlAccentColor.withAlphaComponent(0.15) : NSColor.quaternaryLabelColor.withAlphaComponent(0.08)).setFill()
+        let t = Theme.current
+        let accent = t.accent ?? .controlAccentColor
+        (hot ? accent.withAlphaComponent(0.15) : (t.secondary ?? .quaternaryLabelColor).withAlphaComponent(0.08)).setFill()
         p.fill()
         p.lineWidth = 2
         p.setLineDash([8, 6], count: 2, phase: 0)
-        (hot ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).setStroke()
+        (hot ? accent : (t.secondary ?? .tertiaryLabelColor)).setStroke()
         p.stroke()
     }
 
@@ -153,16 +194,14 @@ final class DropView: NSView {
     }
 }
 
-final class MainWindow: NSObject {
-    let window: NSWindow
+final class MainWindow: ThemedWindow {
     private weak var app: AppDelegate?
     private let finderStatus = label("", size: 12)
     private let finderButton = NSButton(title: "", target: nil, action: nil)
 
     init(app: AppDelegate) {
         self.app = app
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        super.init()
+        super.init(window: NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false))
         window.title = "PackRat"
         window.isReleasedWhenClosed = false
         let drop = DropView(frame: .zero)
@@ -192,12 +231,14 @@ final class MainWindow: NSObject {
         }
         drop.heightAnchor.constraint(equalToConstant: 220).isActive = true
         window.contentView = stack
+        Themer.apply(window)
         window.center()
         refreshFinder()
     }
 
     func show() {
         refreshFinder()
+        Themer.apply(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

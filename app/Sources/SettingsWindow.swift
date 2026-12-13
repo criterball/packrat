@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Settings, Help and the menu bar.
+import Cocoa
+
+/// A window that follows theme / text-size changes while it is open.
+class ThemedWindow: NSObject {
+    let window: NSWindow
+    private var observer: NSObjectProtocol?
+
+    init(window: NSWindow) {
+        self.window = window
+        super.init()
+        observer = NotificationCenter.default.addObserver(forName: .packRatSettingsChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            Themer.apply(self.window)
+        }
+    }
+
+    deinit {
+        if let o = observer { NotificationCenter.default.removeObserver(o) }
+    }
+}
+
+final class SettingsWindow: ThemedWindow {
+    private let theme = NSPopUpButton()
+    private let size = NSPopUpButton()
+    private let format = NSPopUpButton()
+    private let skipMac = NSButton(checkboxWithTitle: "Leave out Mac files (.DS_Store, ._ files) when compressing", target: nil, action: nil)
+    private let extras = NSButton(checkboxWithTitle: "Put back Mac extras (tags, comments, resource forks) when extracting", target: nil, action: nil)
+
+    init() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 260), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init(window: w)
+        w.title = "PackRat Settings"
+        w.isReleasedWhenClosed = false
+        for t in ThemeName.allCases { theme.addItem(withTitle: t.title) }
+        for s in TextSize.allCases { size.addItem(withTitle: s.title) }
+        for (_, t) in AddWindow.formats { format.addItem(withTitle: t) }
+        for c in [theme, size, format] {
+            c.target = self
+            c.action = #selector(changed)
+        }
+        for c in [skipMac, extras] {
+            c.target = self
+            c.action = #selector(changed)
+        }
+        let grid = NSGridView(views: [
+            [label("Theme:"), theme],
+            [label("Text size:"), size],
+            [label("New archives:"), format],
+            [NSGridCell.emptyContentView, skipMac],
+            [NSGridCell.emptyContentView, extras],
+            [NSGridCell.emptyContentView, label("Changes apply straight away.", size: 11, color: .secondaryLabelColor)],
+        ])
+        grid.column(at: 0).xPlacement = .trailing
+        grid.rowSpacing = 10
+        grid.columnSpacing = 10
+        let stack = NSStackView(views: [grid])
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        w.contentView = stack
+        load()
+        Themer.apply(w)
+        w.center()
+    }
+
+    private func load() {
+        theme.selectItem(at: ThemeName.allCases.firstIndex(of: Settings.theme) ?? 0)
+        size.selectItem(at: Settings.textSize.rawValue)
+        format.selectItem(at: AddWindow.formats.firstIndex { $0.0 == Settings.defaultFormat } ?? 0)
+        skipMac.state = Settings.skipMacFiles ? .on : .off
+        extras.state = Settings.restoreMacExtras ? .on : .off
+    }
+
+    @objc private func changed() {
+        Settings.theme = ThemeName.allCases[max(0, theme.indexOfSelectedItem)]
+        Settings.textSize = TextSize(rawValue: size.indexOfSelectedItem) ?? .normal
+        Settings.defaultFormat = AddWindow.formats[max(0, format.indexOfSelectedItem)].0
+        Settings.skipMacFiles = skipMac.state == .on
+        Settings.restoreMacExtras = extras.state == .on
+    }
+
+    func show() {
+        load()
+        Themer.apply(window)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+let helpText = """
+PackRat — a free archiver for macOS that works like 7-Zip on Windows.
+EXPERIMENTAL: keep backups of anything important.
+
+THE FINDER MENU
+Right-click files or folders in Finder and choose PackRat:
+• Extract Files… — choose a folder to extract into.
+• Extract Here — into the folder the archive is in.
+• Extract to "name/" — into a new folder named after the archive.
+• Test Archive — checks that everything in it can be unpacked (nothing is written).
+• Add to Archive… — choose name, format, compression and password.
+• Add to "name.7z" / "name.zip" — straight away, with your default settings.
+If the menu is missing: open PackRat and click "Turn on" next to "Finder right-click menu", or switch on "PackRat Finder Menu" in System Settings › General › Login Items & Extensions › Finder.
+
+FORMATS
+Opens: ZIP, 7z, RAR, tar, tar.gz, tar.bz2, tar.xz, tar.zst, gz, bz2, xz, zst.
+Creates: ZIP (opens everywhere), 7z (smallest), tar and its compressed kinds.
+RAR archives are extracted only — never created (the RAR licence allows extracting only).
+
+PASSWORDS
+ZIP and 7z can be protected with AES-256. For 7z, "Encrypt file names" also hides the names.
+A forgotten password cannot be recovered — by anyone.
+
+SAFETY
+PackRat never writes outside the folder you extract to, even if an archive tries (names with "../" or absolute paths are skipped and reported). Half-written files never appear: cancelled or failed work leaves nothing behind. An existing archive is never overwritten: a new name is chosen.
+
+MAC FILES
+When compressing, Mac bookkeeping files (.DS_Store, ._ files) are left out, so archives stay clean on Windows. When extracting archives made on a Mac, their tags, comments and resource forks are put back onto the files. Both can be changed in Settings.
+
+SETTINGS (PackRat › Settings…, ⌘,)
+Theme: System, Light, Dark, Dark Blue, Matrix. Text size: Small to Extra Large. Default format for new archives.
+
+LICENCE
+PackRat is free software under the GNU GPL version 3 or later. RAR extraction uses the unRAR source code by Alexander Roshal in a separate helper program, under the unRAR licence (UNRAR-LICENSE.txt inside the app).
+"""
+
+final class HelpWindow: ThemedWindow {
+    init() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        super.init(window: w)
+        w.title = "PackRat Help"
+        w.isReleasedWhenClosed = false
+        let scroll = NSTextView.scrollableTextView()
+        let tv = scroll.documentView as! NSTextView
+        tv.isEditable = false
+        tv.textContainerInset = NSSize(width: 14, height: 14)
+        tv.string = helpText
+        w.contentView = scroll
+        Themer.apply(w, resize: false)
+        w.center()
+    }
+
+    func show() {
+        Themer.apply(window, resize: false)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+enum MenuBar {
+    static func build(target: AppDelegate) {
+        let main = NSMenu()
+        func sub(_ title: String, _ items: [NSMenuItem]) {
+            let m = NSMenu(title: title)
+            items.forEach(m.addItem)
+            let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            i.submenu = m
+            main.addItem(i)
+        }
+        func item(_ t: String, _ a: Selector?, _ k: String, _ tgt: AnyObject? = nil) -> NSMenuItem {
+            let i = NSMenuItem(title: t, action: a, keyEquivalent: k)
+            i.target = tgt
+            return i
+        }
+        sub("PackRat", [
+            item("About PackRat", #selector(AppDelegate.showAbout), "", target),
+            .separator(),
+            item("Settings…", #selector(AppDelegate.showSettings), ",", target),
+            .separator(),
+            item("Hide PackRat", #selector(NSApplication.hide(_:)), "h"),
+            .separator(),
+            item("Quit PackRat", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+        sub("File", [
+            item("Compress…", #selector(AppDelegate.compressAsk), "n", target),
+            item("Extract…", #selector(AppDelegate.extractAsk), "o", target),
+            .separator(),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        sub("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "Z"),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+        sub("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("PackRat", #selector(AppDelegate.showMainWindow), "0", target),
+        ])
+        sub("Help", [item("PackRat Help", #selector(AppDelegate.showHelp), "?", target)])
+        NSApp.mainMenu = main
+    }
+}

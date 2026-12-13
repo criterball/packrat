@@ -6,6 +6,8 @@ func label(_ s: String, size: CGFloat = 13, bold: Bool = false, color: NSColor =
     let l = NSTextField(labelWithString: s)
     l.font = bold ? .boldSystemFont(ofSize: size) : .systemFont(ofSize: size)
     l.textColor = color
+    if color == .secondaryLabelColor { l.identifier = secondaryID }
+    if color == .systemRed { l.identifier = keepColorID }
     return l
 }
 
@@ -15,8 +17,7 @@ func formatBytes(_ n: Int64) -> String {
 
 // MARK: progress
 
-final class ProgressWindow: NSObject, NSWindowDelegate {
-    let window: NSWindow
+final class ProgressWindow: ThemedWindow, NSWindowDelegate {
     private let file = label("Preparing…", size: 12, color: .secondaryLabelColor)
     private let bar = NSProgressIndicator()
     private let time = label("", size: 11, color: .secondaryLabelColor)
@@ -24,8 +25,7 @@ final class ProgressWindow: NSObject, NSWindowDelegate {
 
     init(title: String, onCancel: @escaping () -> Void) {
         self.onCancel = onCancel
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 130), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        super.init()
+        super.init(window: NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 130), styleMask: [.titled, .closable], backing: .buffered, defer: false))
         window.title = "PackRat"
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -50,6 +50,7 @@ final class ProgressWindow: NSObject, NSWindowDelegate {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
         }
         window.contentView = stack
+        Themer.apply(window)
         window.center()
     }
 
@@ -91,6 +92,8 @@ enum Dialogs {
     static func conflict(path: String, existing: Int64, incoming: Int64) -> (String, Bool) {
         let a = conflictAlert(path: path, existing: existing, incoming: incoming)
         NSApp.activate(ignoringOtherApps: true)
+        a.layout()
+        Themer.applyColors(a.window)
         let r = a.runModal()
         let forAll = a.suppressionButton?.state == .on
         switch r {
@@ -118,6 +121,8 @@ enum Dialogs {
     static func password(archive: String, wrong: Bool) -> String? {
         let a = passwordAlert(archive: archive, wrong: wrong)
         NSApp.activate(ignoringOtherApps: true)
+        a.layout()
+        Themer.applyColors(a.window)
         a.window.initialFirstResponder = a.accessoryView
         return a.runModal() == .alertFirstButtonReturn ? (a.accessoryView as? NSSecureTextField)?.stringValue : nil
     }
@@ -141,6 +146,8 @@ enum Dialogs {
         a.messageText = title
         a.informativeText = text
         NSApp.activate(ignoringOtherApps: true)
+        a.layout()
+        Themer.applyColors(a.window)
         a.runModal()
     }
 
@@ -150,14 +157,15 @@ enum Dialogs {
         a.messageText = title
         a.informativeText = text
         NSApp.activate(ignoringOtherApps: true)
+        a.layout()
+        Themer.applyColors(a.window)
         a.runModal()
     }
 }
 
 // MARK: "Add to archive"
 
-final class AddWindow: NSObject, NSWindowDelegate {
-    let window: NSWindow
+final class AddWindow: ThemedWindow, NSWindowDelegate {
     private let inputs: [URL]
     private let name = NSTextField()
     private let format = NSPopUpButton()
@@ -175,8 +183,7 @@ final class AddWindow: NSObject, NSWindowDelegate {
 
     init(inputs: [URL], suggested: String) {
         self.inputs = inputs
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 330), styleMask: [.titled], backing: .buffered, defer: false)
-        super.init()
+        super.init(window: NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 330), styleMask: [.titled], backing: .buffered, defer: false))
         window.title = "Add to Archive"
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -184,6 +191,8 @@ final class AddWindow: NSObject, NSWindowDelegate {
         for (_, t) in AddWindow.formats { format.addItem(withTitle: t) }
         for (_, t) in AddWindow.levels { level.addItem(withTitle: t) }
         level.selectItem(at: 3)
+        format.selectItem(at: AddWindow.formats.firstIndex { $0.0 == Settings.defaultFormat } ?? 0)
+        keepMac.state = Settings.skipMacFiles ? .off : .on
         format.target = self
         format.action = #selector(formatChanged)
         pw1.placeholderString = "Password (optional)"
@@ -221,6 +230,7 @@ final class AddWindow: NSObject, NSWindowDelegate {
         buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
         window.contentView = stack
         formatChanged()
+        Themer.apply(window)
         window.center()
     }
 

@@ -14,7 +14,7 @@ usage:
   packrat list    <archive> [--password-stdin] [--json]
   packrat test    <archive> [--password-stdin] [--json]
   packrat extract <archive> [-o <folder> | --here | --to-folder] [--overwrite ask|replace|skip|rename]
-                            [--password-stdin] [--json]
+                            [--no-mac-extras] [--password-stdin] [--json]
       --here       into the archive's own folder (\"Extract Here\")
       --to-folder  into a new folder named after the archive (\"Extract to name/\"; default)
   packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|gz|bz2|xz|zst]
@@ -237,7 +237,7 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 "rename" => Overwrite::Rename,
                 _ => Overwrite::Ask,
             };
-            let opts = ExtractOptions { password: pw, overwrite, ..Default::default() };
+            let opts = ExtractOptions { password: pw, overwrite, mac_extras: !args.iter().any(|a| a == "--no-mac-extras"), ..Default::default() };
             let s = packrat_core::extract(&archive, &dest, &opts, cli)?;
             if cli.json {
                 cli.emit(summary_json(&s, Some(&dest)));
