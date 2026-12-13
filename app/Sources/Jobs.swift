@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What PackRat can be asked to do, and how each job runs (one at a time, each with a progress window).
+import Cocoa
+
+enum Action: String {
+    case extractHere = "extract-here"
+    case extractToFolder = "extract-to"
+    case extractChoose = "extract-ask"
+    case test = "test"
+    case addDialog = "add"
+    case addZip = "add-zip"
+    case add7z = "add-7z"
+    case open = "open" // double-click / Open With: extract to a folder next to the archive
+}
+
+/// Settings for a new archive (the "Add to archive" window).
+struct AddSettings {
+    var archive: URL
+    var format: String = "zip"
+    var level: Int = 5
+    var password: String? = nil
+    var encryptNames = false
+    var keepMacFiles = false
+}
+
+enum Job {
+    case extract(URL, dest: Dest)
+    case test(URL)
+    case add([URL], AddSettings)
+
+    enum Dest {
+        case here
+        case toFolder
+        case folder(URL)
+    }
+
+    var title: String {
+        switch self {
+        case .extract(let a, _): return "Extracting \u{201C}\(a.lastPathComponent)\u{201D}"
+        case .test(let a): return "Testing \u{201C}\(a.lastPathComponent)\u{201D}"
+        case .add(_, let s): return "Creating \u{201C}\(s.archive.lastPathComponent)\u{201D}"
+        }
+    }
+}
+
+/// Archive name suggestions, as 7-Zip makes them: one item -> its name (a file without its
+/// extension), several items -> their folder's name.
+func suggestedBase(_ items: [URL]) -> String {
+    guard let first = items.first else { return "Archive" }
+    if items.count > 1 { return first.deletingLastPathComponent().lastPathComponent }
+    var isDir: ObjCBool = false
+    FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir)
+    return isDir.boolValue ? first.lastPathComponent : first.deletingPathExtension().lastPathComponent
+}
+
+/// "Photos.zip" -> "Photos 2.zip" if it exists (PackRat never silently adds to an existing archive).
+func freeURL(_ u: URL) -> URL {
+    if !FileManager.default.fileExists(atPath: u.path) { return u }
+    let dir = u.deletingLastPathComponent()
+    let name = u.lastPathComponent
+    // keep double extensions like .tar.gz together
+    let exts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+    let ext = exts.first { name.lowercased().hasSuffix($0) } ?? (u.pathExtension.isEmpty ? "" : "." + u.pathExtension)
+    let stem = String(name.dropLast(ext.count))
+    for n in 2... {
+        let c = dir.appendingPathComponent("\(stem) \(n)\(ext)")
+        if !FileManager.default.fileExists(atPath: c.path) { return c }
+    }
+    return u
+}
+
+let archiveExtensions = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar"]
+
+func isArchive(_ u: URL) -> Bool {
+    archiveExtensions.contains(u.pathExtension.lowercased())
+}
+
+/// Runs one job: progress window, questions, errors.
+final class JobRunner {
+    let job: Job
+    private var run: EngineRun?
+    private var window: ProgressWindow?
+    private var password: String?
+    private var conflictChoice: String? // "replace"/"skip"/"rename" for all remaining
+    private var cancelled = false
+    private var started = Date()
+    var finished: (() -> Void)?
+
+    init(_ job: Job) {
+        self.job = job
+        if case .add(_, let s) = job { password = s.password }
+    }
+
+    func start() {
+        window = ProgressWindow(title: job.title) { [weak self] in
+            self?.cancelled = true
+            self?.run?.cancel()
+        }
+        window?.show()
+        launch()
+    }
+
+    private func args() -> [String] {
+        switch job {
+        case .extract(let a, let dest):
+            var x = ["extract", a.path, "--overwrite", "ask"]
+            switch dest {
+            case .here: x.append("--here")
+            case .toFolder: x.append("--to-folder")
+            case .folder(let f): x += ["-o", f.path]
+            }
+            return x
+        case .test(let a):
+            return ["test", a.path]
+        case .add(let inputs, let s):
+            var x = ["add", s.archive.path] + inputs.map { $0.path } + ["--format", s.format, "--level", String(s.level)]
+            if s.encryptNames { x.append("--encrypt-names") }
+            if s.keepMacFiles { x.append("--keep-mac-files") }
+            return x
+        }
+    }
+
+    private func launch() {
+        started = Date()
+        let r = EngineRun(args(), password: password)
+        run = r
+        r.onEvent = { [weak self] e in self?.event(e) }
+        r.onExit = { [weak self] status, stderr in self?.exited(status, stderr) }
+        do { try r.start() } catch {
+            fail("PackRat could not start its engine: \(error.localizedDescription)")
+        }
+    }
+
+    private var lastError: EngineEvent?
+    private var result: EngineEvent?
+
+    private func event(_ e: EngineEvent) {
+        switch e["event"] as? String {
+        case "progress":
+            let done = (e["done"] as? NSNumber)?.doubleValue ?? 0
+            let total = (e["total"] as? NSNumber)?.doubleValue ?? 0
+            window?.update(fraction: total > 0 ? done / total : 0, name: e["name"] as? String ?? "", started: started)
+        case "conflict":
+            if let all = conflictChoice {
+                run?.answer(all)
+                return
+            }
+            let (answer, forAll) = Dialogs.conflict(path: e["path"] as? String ?? "",
+                                                   existing: (e["existing_size"] as? NSNumber)?.int64Value ?? 0,
+                                                   incoming: (e["incoming_size"] as? NSNumber)?.int64Value ?? 0)
+            if forAll && answer != "cancel" { conflictChoice = answer }
+            if answer == "cancel" { cancelled = true }
+            run?.answer(answer)
+        case "error":
+            lastError = e
+        case "done":
+            result = e
+        default:
+            break
+        }
+    }
+
+    private func exited(_ status: Int32, _ stderr: String) {
+        run = nil
+        if status == 0 {
+            window?.close()
+            if let refused = result?["refused"] as? [String], !refused.isEmpty {
+                Dialogs.info("Some items were not extracted",
+                             "\(refused.count) item(s) had unsafe names (for example \u{201C}../\u{201D} or a path outside the folder) and were skipped for your safety:\n\n" + refused.prefix(8).joined(separator: "\n"))
+            }
+            if case .test(let a) = job {
+                let files = (result?["files"] as? NSNumber)?.intValue ?? 0
+                Dialogs.info("No errors", "\u{201C}\(a.lastPathComponent)\u{201D} is intact: \(files) file(s) checked.")
+            }
+            done()
+            return
+        }
+        let kind = lastError?["kind"] as? String ?? ""
+        let message = lastError?["message"] as? String ?? stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "password_needed" || kind == "wrong_password" {
+            window?.hide()
+            let name: String = {
+                switch job {
+                case .extract(let a, _), .test(let a): return a.lastPathComponent
+                case .add(_, let s): return s.archive.lastPathComponent
+                }
+            }()
+            if let pw = Dialogs.password(archive: name, wrong: kind == "wrong_password") {
+                password = pw
+                window?.show()
+                launch()
+                return
+            }
+            window?.close()
+            done()
+            return
+        }
+        window?.close()
+        if kind != "cancelled" && !cancelled {
+            fail(message.isEmpty ? "The engine stopped unexpectedly (\(status))." : message)
+        }
+        done()
+    }
+
+    private func fail(_ message: String) {
+        Dialogs.error(job.title.replacingOccurrences(of: "Extracting", with: "Could not extract")
+            .replacingOccurrences(of: "Testing", with: "Could not test")
+            .replacingOccurrences(of: "Creating", with: "Could not create"), message)
+    }
+
+    private func done() {
+        finished?()
+    }
+}

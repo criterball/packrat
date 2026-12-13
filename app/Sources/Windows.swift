@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PackRat's windows: progress, the "Add to archive" window, questions and messages.
+import Cocoa
+
+func label(_ s: String, size: CGFloat = 13, bold: Bool = false, color: NSColor = .labelColor) -> NSTextField {
+    let l = NSTextField(labelWithString: s)
+    l.font = bold ? .boldSystemFont(ofSize: size) : .systemFont(ofSize: size)
+    l.textColor = color
+    return l
+}
+
+func formatBytes(_ n: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+}
+
+// MARK: progress
+
+final class ProgressWindow: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    private let file = label("Preparing…", size: 12, color: .secondaryLabelColor)
+    private let bar = NSProgressIndicator()
+    private let time = label("", size: 11, color: .secondaryLabelColor)
+    private let onCancel: () -> Void
+
+    init(title: String, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 130), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "PackRat"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        let head = label(title, size: 13, bold: true)
+        head.lineBreakMode = .byTruncatingMiddle
+        file.lineBreakMode = .byTruncatingMiddle
+        bar.isIndeterminate = false
+        bar.minValue = 0
+        bar.maxValue = 1
+        bar.controlSize = .regular
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
+        cancel.keyEquivalent = "\u{1b}"
+        let row = NSStackView(views: [time, NSView(), cancel])
+        row.orientation = .horizontal
+        let stack = NSStackView(views: [head, bar, file, row])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 14, right: 20)
+        for v in [head, bar, file, row] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+        }
+        window.contentView = stack
+        window.center()
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func hide() { window.orderOut(nil) }
+    func close() { window.close() }
+
+    func update(fraction: Double, name: String, started: Date) {
+        bar.doubleValue = fraction
+        if !name.isEmpty { file.stringValue = name }
+        let elapsed = Date().timeIntervalSince(started)
+        var t = "Elapsed \(clock(elapsed))"
+        if fraction > 0.02 && fraction < 1 && elapsed > 2 {
+            t += " · about \(clock(elapsed / fraction - elapsed)) left"
+        }
+        time.stringValue = t
+    }
+
+    private func clock(_ s: Double) -> String {
+        let s = Int(s.rounded())
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    @objc private func cancelPressed() { onCancel() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        onCancel()
+        return false
+    }
+}
+
+// MARK: questions and messages
+
+enum Dialogs {
+    /// Returns ("replace" | "skip" | "rename" | "cancel", apply to all remaining).
+    static func conflict(path: String, existing: Int64, incoming: Int64) -> (String, Bool) {
+        let a = conflictAlert(path: path, existing: existing, incoming: incoming)
+        NSApp.activate(ignoringOtherApps: true)
+        let r = a.runModal()
+        let forAll = a.suppressionButton?.state == .on
+        switch r {
+        case .alertFirstButtonReturn: return ("replace", forAll)
+        case .alertSecondButtonReturn: return ("rename", forAll)
+        case .alertThirdButtonReturn: return ("skip", forAll)
+        default: return ("cancel", false)
+        }
+    }
+
+    static func conflictAlert(path: String, existing: Int64, incoming: Int64) -> NSAlert {
+        let a = NSAlert()
+        let name = (path as NSString).lastPathComponent
+        a.messageText = "\u{201C}\(name)\u{201D} already exists"
+        a.informativeText = "In \u{201C}\((path as NSString).deletingLastPathComponent)\u{201D}.\n\nExisting file: \(formatBytes(existing))\nFile in the archive: \(formatBytes(incoming))"
+        a.addButton(withTitle: "Replace")
+        a.addButton(withTitle: "Keep Both")
+        a.addButton(withTitle: "Skip")
+        a.addButton(withTitle: "Stop")
+        a.showsSuppressionButton = true
+        a.suppressionButton?.title = "Do this for all remaining files"
+        return a
+    }
+
+    static func password(archive: String, wrong: Bool) -> String? {
+        let a = passwordAlert(archive: archive, wrong: wrong)
+        NSApp.activate(ignoringOtherApps: true)
+        a.window.initialFirstResponder = a.accessoryView
+        return a.runModal() == .alertFirstButtonReturn ? (a.accessoryView as? NSSecureTextField)?.stringValue : nil
+    }
+
+    static func passwordAlert(archive: String, wrong: Bool) -> NSAlert {
+        let a = NSAlert()
+        a.messageText = wrong ? "Wrong password" : "Enter password"
+        a.informativeText = wrong
+            ? "The password for \u{201C}\(archive)\u{201D} is not correct (or the archive is damaged). Try again:"
+            : "\u{201C}\(archive)\u{201D} is protected by a password."
+        let f = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        f.placeholderString = "Password"
+        a.accessoryView = f
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        return a
+    }
+
+    static func info(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
+
+    static func error(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
+}
+
+// MARK: "Add to archive"
+
+final class AddWindow: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    private let inputs: [URL]
+    private let name = NSTextField()
+    private let format = NSPopUpButton()
+    private let level = NSPopUpButton()
+    private let pw1 = NSSecureTextField()
+    private let pw2 = NSSecureTextField()
+    private let encryptNames = NSButton(checkboxWithTitle: "Encrypt file names", target: nil, action: nil)
+    private let keepMac = NSButton(checkboxWithTitle: "Include Mac files (.DS_Store, ._ files)", target: nil, action: nil)
+    private let note = label("", size: 11, color: .secondaryLabelColor)
+    private var result: AddSettings?
+
+    static let formats: [(String, String)] = [("zip", "ZIP — opens everywhere"), ("7z", "7z — smallest"), ("tar.gz", "tar.gz"),
+                                              ("tar.xz", "tar.xz"), ("tar.bz2", "tar.bz2"), ("tar.zst", "tar.zst — fastest"), ("tar", "tar (no compression)")]
+    static let levels: [(Int, String)] = [(0, "Store (no compression)"), (1, "Fastest"), (3, "Fast"), (5, "Normal"), (7, "Maximum"), (9, "Ultra")]
+
+    init(inputs: [URL], suggested: String) {
+        self.inputs = inputs
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 330), styleMask: [.titled], backing: .buffered, defer: false)
+        super.init()
+        window.title = "Add to Archive"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        name.stringValue = suggested + ".zip"
+        for (_, t) in AddWindow.formats { format.addItem(withTitle: t) }
+        for (_, t) in AddWindow.levels { level.addItem(withTitle: t) }
+        level.selectItem(at: 3)
+        format.target = self
+        format.action = #selector(formatChanged)
+        pw1.placeholderString = "Password (optional)"
+        pw2.placeholderString = "Repeat password"
+        let browse = NSButton(title: "Choose…", target: self, action: #selector(choose))
+        let nameRow = NSStackView(views: [name, browse])
+        let what = inputs.count == 1 ? "\u{201C}\(inputs[0].lastPathComponent)\u{201D}" : "\(inputs.count) items"
+        let grid = NSGridView(views: [
+            [label("Archive:"), nameRow],
+            [label("Format:"), format],
+            [label("Compression:"), level],
+            [label("Password:"), pw1],
+            [NSGridCell.emptyContentView, pw2],
+            [NSGridCell.emptyContentView, encryptNames],
+            [NSGridCell.emptyContentView, keepMac],
+            [NSGridCell.emptyContentView, note],
+        ])
+        grid.column(at: 0).xPlacement = .trailing
+        grid.rowSpacing = 9
+        grid.columnSpacing = 10
+        name.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        pw1.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        pw2.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        let ok = NSButton(title: "Create", target: self, action: #selector(okPressed))
+        ok.keyEquivalent = "\r"
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
+        cancel.keyEquivalent = "\u{1b}"
+        let buttons = NSStackView(views: [NSView(), cancel, ok])
+        let stack = NSStackView(views: [label("Compress \(what)", size: 13, bold: true), grid, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+        window.contentView = stack
+        formatChanged()
+        window.center()
+    }
+
+    private var ext: String { AddWindow.formats[format.indexOfSelectedItem].0 }
+
+    @objc private func formatChanged() {
+        // swap the extension in the name
+        var n = name.stringValue
+        for (e, _) in AddWindow.formats.sorted(by: { $0.0.count > $1.0.count }) where n.lowercased().hasSuffix("." + e) {
+            n = String(n.dropLast(e.count + 1))
+            break
+        }
+        name.stringValue = n + "." + ext
+        let canEncrypt = ext == "zip" || ext == "7z"
+        pw1.isEnabled = canEncrypt
+        pw2.isEnabled = canEncrypt
+        encryptNames.isEnabled = ext == "7z"
+        if !canEncrypt { pw1.stringValue = ""; pw2.stringValue = "" }
+        if ext != "7z" { encryptNames.state = .off }
+        note.stringValue = canEncrypt ? "Passwords use AES-256." : "This format has no password protection (use ZIP or 7z)."
+    }
+
+    @objc private func choose() {
+        let p = NSSavePanel()
+        p.nameFieldStringValue = name.stringValue
+        p.directoryURL = inputs.first?.deletingLastPathComponent()
+        if p.runModal() == .OK, let u = p.url {
+            name.stringValue = u.path
+        }
+    }
+
+    @objc private func okPressed() {
+        if pw1.stringValue != pw2.stringValue {
+            Dialogs.error("The passwords do not match", "Type the same password in both fields.")
+            return
+        }
+        var target = name.stringValue
+        if !target.hasPrefix("/") {
+            target = (inputs.first?.deletingLastPathComponent() ?? URL(fileURLWithPath: NSHomeDirectory())).appendingPathComponent(target).path
+        }
+        var s = AddSettings(archive: freeURL(URL(fileURLWithPath: target)))
+        s.format = ext
+        s.level = AddWindow.levels[level.indexOfSelectedItem].0
+        s.password = pw1.stringValue.isEmpty ? nil : pw1.stringValue
+        s.encryptNames = encryptNames.state == .on
+        s.keepMacFiles = keepMac.state == .on
+        result = s
+        NSApp.stopModal()
+        window.close()
+    }
+
+    @objc private func cancelPressed() {
+        NSApp.stopModal()
+        window.close()
+    }
+
+    /// Show it and wait for the answer.
+    func run() -> AddSettings? {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.runModal(for: window)
+        return result
+    }
+}

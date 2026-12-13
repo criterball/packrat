@@ -1,0 +1,43 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Build build/PackRat.app (Apple Silicon + Intel)  [--register: also register it with macOS]: the Swift app, the Rust engine (`packrat`) and the
+# Finder menu extension. Command Line Tools only (no Xcode); ad-hoc signed (no paid Apple account).
+# EXPERIMENTAL — use at your own risk; keep backups.
+set -euo pipefail
+P="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$P"
+. "${HOME}/Claude_Code/tools/env.sh" 2>/dev/null || true
+export RUSTFLAGS="--remap-path-prefix=$P=. --remap-path-prefix=$HOME=~"
+export MACOSX_DEPLOYMENT_TARGET=11.0
+VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+cargo build --release -p packrat-cli --target aarch64-apple-darwin
+cargo build --release -p packrat-cli --target x86_64-apple-darwin
+APP="$P/build/PackRat.app"; EXT="$APP/Contents/PlugIns/PackRatFinder.appex"
+rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$EXT/Contents/MacOS" "$P/build/obj"
+# "packrat-engine", not "packrat": Mac disks ignore case, so "packrat" and "PackRat" would be one file
+lipo -create target/aarch64-apple-darwin/release/packrat target/x86_64-apple-darwin/release/packrat -output "$APP/Contents/MacOS/packrat-engine"
+for arch in arm64 x86_64; do
+  swiftc -O -target $arch-apple-macos11.0 -o "$P/build/obj/PackRat-$arch" app/Sources/*.swift
+  swiftc -O -target $arch-apple-macos11.0 -module-name PackRatFinder -parse-as-library -application-extension \
+    -framework FinderSync -Xlinker -e -Xlinker _NSExtensionMain -o "$P/build/obj/PackRatFinder-$arch" app/Finder/FinderSync.swift
+done
+lipo -create "$P/build/obj/PackRat-arm64" "$P/build/obj/PackRat-x86_64" -output "$APP/Contents/MacOS/PackRat"
+lipo -create "$P/build/obj/PackRatFinder-arm64" "$P/build/obj/PackRatFinder-x86_64" -output "$EXT/Contents/MacOS/PackRatFinder"
+sed "s/@VERSION@/$VER/g" app/Info.plist > "$APP/Contents/Info.plist"
+sed "s/@VERSION@/$VER/g" app/Finder/Info.plist > "$EXT/Contents/Info.plist"
+cp LICENSE "$APP/Contents/Resources/"
+codesign -f -s - --entitlements app/Finder/FinderSync.entitlements "$EXT"
+codesign -f -s - "$APP/Contents/MacOS/packrat-engine"
+codesign -f -s - "$APP"
+# no local paths inside the programs
+for b in "$APP/Contents/MacOS/"* "$EXT/Contents/MacOS/PackRatFinder"; do
+  if strings -a "$b" | grep -q "$HOME"; then echo "ERROR: $b contains a local path"; exit 1; fi
+done
+echo "built: $APP"
+# --register: make this build the one macOS uses (packrat:// links, Open With, Finder menu)
+if [ "${1:-}" = "--register" ]; then
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
+  pluginkit -a "$EXT"
+  pluginkit -e use -i org.packrat.PackRat.FinderSync
+  echo "registered: packrat:// links, Open With and the Finder menu now use this build"
+fi

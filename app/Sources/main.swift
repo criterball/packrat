@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PackRat — a free archiver for macOS that works like 7-Zip on Windows.
+// EXPERIMENTAL — use at your own risk; keep backups.
+import Cocoa
+
+let finderExtensionID = "org.packrat.PackRat.FinderSync"
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var queue: [Job] = []
+    private var current: JobRunner?
+    private var gotWork = false
+    private var mainWindow: MainWindow?
+
+    func applicationWillFinishLaunching(_ n: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleURL(_:reply:)),
+                                                     forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // Started on its own (not by the Finder menu or an opened file): show the main window.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            if !self.gotWork { self.showMain() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { showMain() }
+        return true
+    }
+
+    func showMain() {
+        if mainWindow == nil { mainWindow = MainWindow(app: self) }
+        mainWindow?.show()
+    }
+
+    /// Files opened with PackRat (double-click, Open With, dropped on the Dock icon).
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        gotWork = true
+        handle(files: urls)
+    }
+
+    /// Archives are extracted (to a folder next to them); anything else is offered for compressing.
+    func handle(files urls: [URL]) {
+        let archives = urls.filter(isArchive)
+        let others = urls.filter { !isArchive($0) }
+        for a in archives { enqueue(.extract(a, dest: .toFolder)) }
+        if !others.isEmpty { addDialog(others) }
+    }
+
+    @objc func handleURL(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        gotWork = true
+        guard let s = e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
+              let c = URLComponents(string: s), let action = Action(rawValue: c.host ?? "") else { return }
+        let files = (c.queryItems ?? []).filter { $0.name == "f" }.compactMap { $0.value }.map { URL(fileURLWithPath: $0) }
+        guard !files.isEmpty else { return }
+        perform(action, files)
+    }
+
+    func perform(_ action: Action, _ files: [URL]) {
+        switch action {
+        case .extractHere: files.filter(isArchive).forEach { enqueue(.extract($0, dest: .here)) }
+        case .extractToFolder, .open: files.filter(isArchive).forEach { enqueue(.extract($0, dest: .toFolder)) }
+        case .extractChoose:
+            let p = NSOpenPanel()
+            p.canChooseFiles = false
+            p.canChooseDirectories = true
+            p.canCreateDirectories = true
+            p.prompt = "Extract Here"
+            p.message = "Choose where to extract \(files.count == 1 ? "\u{201C}\(files[0].lastPathComponent)\u{201D}" : "\(files.count) archives")"
+            p.directoryURL = files.first?.deletingLastPathComponent()
+            NSApp.activate(ignoringOtherApps: true)
+            if p.runModal() == .OK, let d = p.url {
+                files.filter(isArchive).forEach { enqueue(.extract($0, dest: .folder(d))) }
+            }
+        case .test: files.filter(isArchive).forEach { enqueue(.test($0)) }
+        case .addDialog: addDialog(files)
+        case .addZip, .add7z:
+            let ext = action == .addZip ? "zip" : "7z"
+            let dir = files[0].deletingLastPathComponent()
+            var s = AddSettings(archive: freeURL(dir.appendingPathComponent(suggestedBase(files) + "." + ext)))
+            s.format = ext
+            enqueue(.add(files, s))
+        }
+    }
+
+    func addDialog(_ files: [URL]) {
+        let w = AddWindow(inputs: files, suggested: suggestedBase(files))
+        if let s = w.run() { enqueue(.add(files, s)) }
+    }
+
+    private func enqueue(_ j: Job) {
+        queue.append(j)
+        runNext()
+    }
+
+    private func runNext() {
+        guard current == nil, !queue.isEmpty else {
+            if current == nil && queue.isEmpty { quitIfIdle() }
+            return
+        }
+        let r = JobRunner(queue.removeFirst())
+        current = r
+        r.finished = { [weak self] in
+            self?.current = nil
+            self?.runNext()
+        }
+        r.start()
+    }
+
+    /// Started for a job from Finder: quit when everything is done (like 7-Zip's windows).
+    private func quitIfIdle() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if self.current == nil && self.queue.isEmpty && !(self.mainWindow?.window.isVisible ?? false) && NSApp.modalWindow == nil {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        current == nil && queue.isEmpty
+    }
+}
+
+// MARK: main window
+
+final class DropView: NSView {
+    var onDrop: (([URL]) -> Void)?
+    private var hot = false { didSet { needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ r: NSRect) {
+        let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 14, yRadius: 14)
+        (hot ? NSColor.controlAccentColor.withAlphaComponent(0.15) : NSColor.quaternaryLabelColor.withAlphaComponent(0.08)).setFill()
+        p.fill()
+        p.lineWidth = 2
+        p.setLineDash([8, 6], count: 2, phase: 0)
+        (hot ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).setStroke()
+        p.stroke()
+    }
+
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { hot = true; return .copy }
+    override func draggingExited(_ s: NSDraggingInfo?) { hot = false }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        hot = false
+        let urls = s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !urls.isEmpty { onDrop?(urls) }
+        return !urls.isEmpty
+    }
+}
+
+final class MainWindow: NSObject {
+    let window: NSWindow
+    private weak var app: AppDelegate?
+    private let finderStatus = label("", size: 12)
+    private let finderButton = NSButton(title: "", target: nil, action: nil)
+
+    init(app: AppDelegate) {
+        self.app = app
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "PackRat"
+        window.isReleasedWhenClosed = false
+        let drop = DropView(frame: .zero)
+        drop.onDrop = { [weak app] urls in app?.handle(files: urls) }
+        let hint = label("Drop files here", size: 17, bold: true, color: .secondaryLabelColor)
+        let hint2 = label("Archives are extracted next to themselves — anything else is compressed.", size: 12, color: .secondaryLabelColor)
+        let inner = NSStackView(views: [hint, hint2])
+        inner.orientation = .vertical
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        drop.addSubview(inner)
+        NSLayoutConstraint.activate([inner.centerXAnchor.constraint(equalTo: drop.centerXAnchor), inner.centerYAnchor.constraint(equalTo: drop.centerYAnchor)])
+        let compress = NSButton(title: "Compress…", target: self, action: #selector(compress))
+        let extract = NSButton(title: "Extract…", target: self, action: #selector(extract))
+        let buttons = NSStackView(views: [compress, extract, NSView()])
+        finderButton.target = self
+        finderButton.action = #selector(toggleFinder)
+        let finderRow = NSStackView(views: [finderStatus, NSView(), finderButton])
+        let warn = label("EXPERIMENTAL — keep backups of anything important.", size: 11, color: .systemRed)
+        let stack = NSStackView(views: [drop, buttons, finderRow, warn])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
+        for v in [drop, buttons, finderRow] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+        }
+        drop.heightAnchor.constraint(equalToConstant: 220).isActive = true
+        window.contentView = stack
+        window.center()
+        refreshFinder()
+    }
+
+    func show() {
+        refreshFinder()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Is the Finder menu switched on? (pluginkit lists it with "+" when enabled)
+    static func finderMenuOn() -> Bool? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+        p.arguments = ["-m", "-i", finderExtensionID]
+        let out = Pipe()
+        p.standardOutput = out
+        guard (try? p.run()) != nil else { return nil }
+        p.waitUntilExit()
+        let s = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if s.isEmpty { return nil }
+        return s.hasPrefix("+")
+    }
+
+    private func refreshFinder() {
+        switch MainWindow.finderMenuOn() {
+        case .some(true):
+            finderStatus.stringValue = "Finder right-click menu: on"
+            finderButton.title = "Turn off"
+        case .some(false):
+            finderStatus.stringValue = "Finder right-click menu: off"
+            finderButton.title = "Turn on"
+        case .none:
+            finderStatus.stringValue = "Finder right-click menu: not registered yet"
+            finderButton.title = "Turn on"
+        }
+    }
+
+    @objc private func toggleFinder() {
+        let ext = Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns/PackRatFinder.appex")
+        let on = MainWindow.finderMenuOn() == true
+        let cmds: [[String]] = on ? [["-e", "ignore", "-i", finderExtensionID]] : [["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
+        for c in cmds {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+            p.arguments = c
+            try? p.run()
+            p.waitUntilExit()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshFinder() }
+    }
+
+    @objc private func compress() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = true
+        p.prompt = "Compress"
+        if p.runModal() == .OK { app?.addDialog(p.urls) }
+    }
+
+    @objc private func extract() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.prompt = "Extract"
+        p.allowedContentTypes = []
+        if p.runModal() == .OK { app?.perform(.extractToFolder, p.urls) }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()
