@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build build/PackRat.app (Apple Silicon + Intel)  [--register: also register it with macOS]: the Swift app, the Rust engine (`packrat`) and the
+# Build build/PackRat.app (Apple Silicon + Intel)  [--install: copy to /Applications and register that;
+#  --register: register the build/ copy instead (development)]: the Swift app, the Rust engine (`packrat`) and the
 # Finder menu extension. Command Line Tools only (no Xcode); ad-hoc signed (no paid Apple account).
 # EXPERIMENTAL — use at your own risk; keep backups.
 set -euo pipefail
@@ -44,7 +45,21 @@ for b in "$APP/Contents/MacOS/"* "$EXT/Contents/MacOS/PackRatFinder"; do
   if strings -a "$b" | grep -q "$HOME"; then echo "ERROR: $b contains a local path"; exit 1; fi
 done
 echo "built: $APP"
-# --register: make this build the one macOS uses (packrat:// links, Open With, Finder menu)
+LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+# --install: copy to /Applications and make that copy the one macOS uses
+if [ "${1:-}" = "--install" ]; then
+  pkill -f "PackRat.app/Contents/MacOS/PackRat" || true
+  pluginkit -r "$EXT" 2>/dev/null || true
+  $LSR -u "$APP" 2>/dev/null || true
+  rm -rf /Applications/PackRat.app
+  ditto "$APP" /Applications/PackRat.app
+  $LSR -f /Applications/PackRat.app
+  pluginkit -a /Applications/PackRat.app/Contents/PlugIns/PackRatFinder.appex
+  pluginkit -e use -i org.packrat.PackRat.FinderSync
+  pkill -f PackRatFinder.appex || true   # Finder restarts the menu extension from the new place
+  echo "installed: /Applications/PackRat.app (links, Open With and the Finder menu use it)"
+fi
+# --register: make this build (in build/) the one macOS uses (packrat:// links, Open With, Finder menu)
 if [ "${1:-}" = "--register" ]; then
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
   pluginkit -a "$EXT"
