@@ -11,9 +11,16 @@ private let doubleExts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
 
 @objc(FinderSync)
 class FinderSync: FIFinderSync {
+    /// Checksum items: off unless switched on in PackRat's Settings. This sandboxed extension cannot
+    /// read PackRat's settings, so the app announces them and the extension remembers the answer.
+    private var checksumMenu: Bool { UserDefaults.standard.bool(forKey: "checksumMenu") }
+
     override init() {
         super.init()
         FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/")]
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("org.packrat.PackRat.checksumMenu"), object: nil, queue: .main) { n in
+            UserDefaults.standard.set((n.object as? String) == "on", forKey: "checksumMenu")
+        }
     }
 
     /// "name.7z.001" (a piece of a split archive)
@@ -54,6 +61,17 @@ class FinderSync: FIFinderSync {
         add("Add to Archive\u{2026}", #selector(addDialog(_:)))
         add("Add to \u{201C}\(b).7z\u{201D}", #selector(add7z(_:)))
         add("Add to \u{201C}\(b).zip\u{201D}", #selector(addZip(_:)))
+        if checksumMenu {
+            sub.addItem(.separator())
+            let sums = NSMenu(title: "Checksum")
+            for (title, sel) in [("CRC-32", #selector(crc32(_:))), ("CRC-64", #selector(crc64(_:))), ("SHA-1", #selector(sha1(_:))),
+                                 ("SHA-256", #selector(sha256(_:))), ("SHA-512", #selector(sha512(_:))), ("All of them", #selector(sumAll(_:)))] {
+                sums.addItem(withTitle: title, action: sel, keyEquivalent: "")
+            }
+            let item = NSMenuItem(title: "Checksum", action: nil, keyEquivalent: "")
+            item.submenu = sums
+            sub.addItem(item)
+        }
         let top = NSMenuItem(title: "PackRat", action: nil, keyEquivalent: "")
         top.submenu = sub
         let menu = NSMenu(title: "")
@@ -69,13 +87,19 @@ class FinderSync: FIFinderSync {
     @objc func addDialog(_ s: AnyObject?) { send("add") }
     @objc func add7z(_ s: AnyObject?) { send("add-7z") }
     @objc func addZip(_ s: AnyObject?) { send("add-zip") }
+    @objc func crc32(_ s: AnyObject?) { send("checksum", algo: "crc32") }
+    @objc func crc64(_ s: AnyObject?) { send("checksum", algo: "crc64") }
+    @objc func sha1(_ s: AnyObject?) { send("checksum", algo: "sha1") }
+    @objc func sha256(_ s: AnyObject?) { send("checksum", algo: "sha256") }
+    @objc func sha512(_ s: AnyObject?) { send("checksum", algo: "sha512") }
+    @objc func sumAll(_ s: AnyObject?) { send("checksum", algo: "all") }
 
-    private func send(_ action: String) {
+    private func send(_ action: String, algo: String? = nil) {
         let items = FIFinderSyncController.default().selectedItemURLs() ?? []
         var c = URLComponents()
         c.scheme = "packrat"
         c.host = action
-        c.queryItems = items.map { URLQueryItem(name: "f", value: $0.path) }
+        c.queryItems = (algo.map { [URLQueryItem(name: "a", value: $0)] } ?? []) + items.map { URLQueryItem(name: "f", value: $0.path) }
         if let url = c.url { NSWorkspace.shared.open(url) }
     }
 }

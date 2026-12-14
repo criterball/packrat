@@ -12,6 +12,7 @@ enum Action: String {
     case add7z = "add-7z"
     case open = "open" // Open With: extract to a folder next to the archive
     case openArchive = "open-archive" // the archive browser
+    case checksum = "checksum" // CRC/SHA of the files (off unless switched on in Settings)
 }
 
 /// Part of an archive to extract (archive browser), and what to do afterwards.
@@ -43,6 +44,8 @@ enum Job {
     case extract(URL, dest: Dest, Selection = Selection())
     case test(URL)
     case add([URL], AddSettings)
+    /// `algo`: "sha256", "crc32,sha1", "all", …
+    case checksum([URL], algo: String)
 
     enum Dest {
         case here
@@ -54,6 +57,7 @@ enum Job {
         switch self {
         case .extract(let a, _, _): return "Extracting \u{201C}\(a.lastPathComponent)\u{201D}"
         case .test(let a): return "Testing \u{201C}\(a.lastPathComponent)\u{201D}"
+        case .checksum(let f, _): return "Calculating checksums of " + (f.count == 1 ? "\u{201C}\(f[0].lastPathComponent)\u{201D}" : "\(f.count) items")
         case .add(_, let s):
             return FileManager.default.fileExists(atPath: s.archive.path)
                 ? "Adding to \u{201C}\(s.archive.lastPathComponent)\u{201D}" : "Creating \u{201C}\(s.archive.lastPathComponent)\u{201D}"
@@ -162,6 +166,8 @@ final class JobRunner {
             return x
         case .test(let a):
             return ["test", a.path]
+        case .checksum(let files, let algo):
+            return ["hash"] + files.map { $0.path } + ["--algo", algo]
         case .add(let inputs, let s):
             var x = ["add", s.archive.path] + inputs.map { $0.path } + ["--format", s.format, "--level", String(s.level)]
             if s.encryptNames { x.append("--encrypt-names") }
@@ -185,6 +191,7 @@ final class JobRunner {
 
     private var lastError: EngineEvent?
     private var result: EngineEvent?
+    private var hashes: [ChecksumWindow.Result] = []
 
     private func event(_ e: EngineEvent) {
         switch e["event"] as? String {
@@ -203,6 +210,12 @@ final class JobRunner {
             if forAll && answer != "cancel" { conflictChoice = answer }
             if answer == "cancel" { cancelled = true }
             run?.answer(answer)
+        case "hash":
+            let sums = (e["sums"] as? [String: String] ?? [:]).sorted { a, b in
+                (checksumAlgos.firstIndex { $0.1 == a.key } ?? 9) < (checksumAlgos.firstIndex { $0.1 == b.key } ?? 9)
+            }.map { ($0.key, $0.value) }
+            hashes.append(.init(name: e["name"] as? String ?? "", path: e["path"] as? String ?? "",
+                                size: (e["size"] as? NSNumber)?.int64Value ?? 0, sums: sums))
         case "error":
             lastError = e
         case "done":
@@ -224,6 +237,13 @@ final class JobRunner {
                 NSWorkspace.shared.open(d.appendingPathComponent(f))
             }
             if case .add(_, let s) = job { s.after?() }
+            if case .checksum = job {
+                if hashes.isEmpty {
+                    Dialogs.info("No files", "There were no files to calculate checksums of (folders are looked into; links are not followed).")
+                } else {
+                    (NSApp.delegate as? AppDelegate)?.showChecksums(hashes)
+                }
+            }
             if case .test(let a) = job {
                 let files = (result?["files"] as? NSNumber)?.intValue ?? 0
                 Dialogs.info("No errors", "\u{201C}\(a.lastPathComponent)\u{201D} is intact: \(files) file(s) checked.")
@@ -239,6 +259,7 @@ final class JobRunner {
                 switch job {
                 case .extract(let a, _, _), .test(let a): return a.lastPathComponent
                 case .add(_, let s): return s.archive.lastPathComponent
+                case .checksum(let f, _): return f.first?.lastPathComponent ?? ""
                 }
             }()
             if let pw = Dialogs.password(archive: name, wrong: kind == "wrong_password") {
@@ -262,7 +283,8 @@ final class JobRunner {
         Dialogs.error(job.title.replacingOccurrences(of: "Extracting", with: "Could not extract")
             .replacingOccurrences(of: "Testing", with: "Could not test")
             .replacingOccurrences(of: "Creating", with: "Could not create")
-            .replacingOccurrences(of: "Adding to", with: "Could not add to"), message)
+            .replacingOccurrences(of: "Adding to", with: "Could not add to")
+            .replacingOccurrences(of: "Calculating checksums of", with: "Could not calculate checksums of"), message)
     }
 
     private func done() {

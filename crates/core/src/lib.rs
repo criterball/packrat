@@ -6,6 +6,7 @@
 //! single-file .gz/.bz2/.xz/.zst. RAR is extracted through the separate `packrat-unrar` helper
 //! (the unRAR licence is not GPL-compatible). RAR archives are never created.
 
+pub mod checksum;
 pub mod format;
 mod macextras;
 mod rar;
@@ -18,6 +19,7 @@ mod volumes;
 mod walk;
 mod zipf;
 
+pub use checksum::{checksum_file, checksums, Algo, FileSums};
 pub use format::Format;
 pub use safe::{Conflict, ExtractOptions, Overwrite};
 pub use volumes::{first_volume, is_split, parse_size};

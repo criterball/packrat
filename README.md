@@ -17,6 +17,8 @@ Licence: GNU GPL v3 or later. RAR archives can be extracted but never created.
   archive is only replaced when the new one is complete.
 - **Smart "Extract to name/"**: an archive holding one folder or one file gives you that folder or file, not
   `name/name/` (can be switched off in Settings).
+- **Checksums** (off by default; switch on in Settings): CRC-32, CRC-64, SHA-1, SHA-256, SHA-512 from the Finder
+  menu, with Copy, Save (shasum format) and a field to compare against a pasted checksum.
 - Safe extraction: nothing is written outside the destination; half-written files never appear.
 - Archive browser, progress with Cancel, themes (System, Light, Dark, Dark Blue, Matrix) and text size.
 

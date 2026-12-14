@@ -41,6 +41,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if p.runModal() == .OK { addDialog(p.urls) }
     }
 
+    private var checksumWindows: [ChecksumWindow] = []
+
+    func showChecksums(_ results: [ChecksumWindow.Result]) {
+        checksumWindows.removeAll { !$0.window.isVisible }
+        let w = ChecksumWindow(results: results)
+        checksumWindows.append(w)
+        w.show()
+    }
+
+    /// File › Calculate Checksums… (shown when switched on in Settings).
+    @objc func checksumAsk() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true
+        p.canChooseDirectories = true
+        p.prompt = "Calculate"
+        p.message = "Choose files (or folders) — PackRat calculates CRC-32, CRC-64, SHA-1, SHA-256 and SHA-512."
+        if p.runModal() == .OK { enqueue(.checksum(p.urls, algo: "all")) }
+    }
+
     @objc func extractAsk() {
         let p = NSOpenPanel()
         p.allowsMultipleSelection = true
@@ -114,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         firstStartOfThisVersion()
+        broadcastChecksumMenu() // the Finder menu learns the current setting
         // Started on its own (not by the Finder menu or an opened file): show the main window.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             if !self.gotWork { self.showMain() }
@@ -164,10 +184,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let c = URLComponents(string: s), let action = Action(rawValue: c.host ?? "") else { return }
         let files = (c.queryItems ?? []).filter { $0.name == "f" }.compactMap { $0.value }.map { URL(fileURLWithPath: $0) }
         guard !files.isEmpty else { return }
-        perform(action, files)
+        let algo = (c.queryItems ?? []).first { $0.name == "a" }?.value ?? "sha256"
+        perform(action, files, algo: algo)
     }
 
-    func perform(_ action: Action, _ files: [URL]) {
+    func perform(_ action: Action, _ files: [URL], algo: String = "sha256") {
         switch action {
         case .extractHere: archivesIn(files).forEach { enqueue(.extract($0, dest: .here)) }
         case .extractToFolder, .open: archivesIn(files).forEach { enqueue(.extract($0, dest: .toFolder)) }
@@ -186,6 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .test: archivesIn(files).forEach { enqueue(.test($0)) }
         case .openArchive: archivesIn(files).forEach(browse)
         case .addDialog: addDialog(files)
+        case .checksum:
+            // only what PackRat offers (the link could come from anywhere)
+            let ok = algo == "all" || algo.split(separator: ",").allSatisfy { a in checksumAlgos.contains { $0.0 == a } }
+            enqueue(.checksum(files, algo: ok ? algo : "sha256"))
         case .addZip, .add7z:
             let ext = action == .addZip ? "zip" : "7z"
             let dir = files[0].deletingLastPathComponent()
@@ -223,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Started for a job from Finder: quit when everything is done (like 7-Zip's windows).
     private func quitIfIdle() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            let browsing = self.browsers.contains { $0.window.isVisible }
+            let browsing = self.browsers.contains { $0.window.isVisible } || self.checksumWindows.contains { $0.window.isVisible }
             if self.current == nil && self.queue.isEmpty && !browsing && !(self.mainWindow?.window.isVisible ?? false) && NSApp.modalWindow == nil {
                 NSApp.terminate(nil)
             }

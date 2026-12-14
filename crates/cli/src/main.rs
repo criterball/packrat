@@ -2,7 +2,7 @@
 //! packrat — PackRat's command-line tool (the app and the Finder menu drive it with --json).
 //! EXPERIMENTAL — use at your own risk; keep backups.
 
-use packrat_core::{Conflict, CreateOptions, Entry, Error, ExtractOptions, Format, Observer, Overwrite, Summary};
+use packrat_core::{Algo, Conflict, CreateOptions, Entry, Error, ExtractOptions, Format, Observer, Overwrite, Summary};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,6 +25,8 @@ usage:
       --into FOLDER puts the added items into that folder of an existing archive.
       --volume SIZE cuts a new archive into pieces name.001, name.002, … (k/m/g = KiB/MiB/GiB).
   Split archives: give any piece (name.7z.001) to list, test or extract.
+  packrat hash    <file|folder>... [--algo crc32,crc64,sha1,sha256,sha512|all] [--json]
+      checksums of files (folders: every file in them); default sha256
   --password-stdin reads the password from the first line of standard input.
   --json writes one JSON event per line; conflicts are then answered on standard input with
   replace | skip | rename | cancel.";
@@ -76,7 +78,7 @@ impl Observer for Cli {
         self.last = Instant::now();
         if self.json {
             self.emit(format!("{{\"event\":\"progress\",\"done\":{done},\"total\":{total},\"name\":{}}}", json_str(name)));
-        } else if total > 0 {
+        } else if total > 0 && unsafe { libc::isatty(2) } == 1 {
             eprint!("\r{:3}%  {}", (done * 100 / total).min(100), name.chars().take(70).collect::<String>());
         }
     }
@@ -153,7 +155,7 @@ fn password(args: &[String], cli: &mut Cli) -> Option<String> {
 
 /// Positional arguments (not flags, not flag values).
 fn positional(args: &[String]) -> Vec<String> {
-    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base", "--volume", "--into"];
+    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base", "--volume", "--into", "--algo"];
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -193,6 +195,50 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
         Error::Unsupported("missing archive".into())
     })?;
     match cmd.as_str() {
+        "hash" | "h" => {
+            let spec = opt(args, "--algo").unwrap_or("sha256");
+            let algos: Vec<Algo> = if spec.eq_ignore_ascii_case("all") || spec == "*" {
+                Algo::ALL.to_vec()
+            } else {
+                spec.split(',').map(|a| Algo::parse(a).ok_or_else(|| Error::Unsupported(format!("checksum {a}")))).collect::<Result<_, _>>()?
+            };
+            let inputs: Vec<PathBuf> = pos.iter().map(PathBuf::from).collect();
+            let json = cli.json;
+            let mut lines: Vec<String> = Vec::new();
+            let mut count = 0u64;
+            packrat_core::checksums(&inputs, &algos, cli, &mut |f| {
+                count += 1;
+                if json {
+                    let sums: Vec<String> = f.sums.iter().map(|(a, h)| format!("{}:{}", json_str(a.name()), json_str(h))).collect();
+                    lines.push(format!(
+                        "{{\"event\":\"hash\",\"name\":{},\"path\":{},\"size\":{},\"sums\":{{{}}}}}",
+                        json_str(&f.name),
+                        json_str(&f.path.display().to_string()),
+                        f.size,
+                        sums.join(",")
+                    ));
+                } else if algos.len() == 1 {
+                    lines.push(format!("{}  {}", f.sums[0].1, f.name)); // like shasum
+                } else {
+                    for (a, h) in &f.sums {
+                        lines.push(format!("{:<8} {}  {}", a.name(), h, f.name));
+                    }
+                }
+                // printed right away (progress lines may come in between, which is fine)
+                if !json && unsafe { libc::isatty(2) } == 1 {
+                    eprint!("\r\x1b[2K"); // clear the progress line
+                }
+                let mut out = std::io::stdout().lock();
+                for l in lines.drain(..) {
+                    let _ = writeln!(out, "{l}");
+                }
+                let _ = out.flush();
+            })?;
+            if json {
+                cli.emit(format!("{{\"event\":\"done\",\"files\":{count}}}"));
+            }
+            Ok(())
+        }
         "list" | "l" => {
             let pw = password(args, cli);
             let entries = packrat_core::list(&archive, pw.as_deref())?;

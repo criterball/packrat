@@ -46,6 +46,12 @@ enum Settings {
         set { d.set(newValue, forKey: "skipMacFiles"); changed() }
     }
     /// Put tags, comments, resource forks… from "._" / "__MACOSX" entries back onto files.
+    /// Checksum items (CRC-32, SHA-256, …) in the Finder menu and File menu. Off by default.
+    static var checksumMenu: Bool {
+        get { d.object(forKey: "checksumMenu") as? Bool ?? false }
+        set { d.set(newValue, forKey: "checksumMenu"); changed(); broadcastChecksumMenu() }
+    }
+
     /// "Extract to name/": no extra folder around an archive's single folder or file.
     static var smartExtract: Bool {
         get { d.object(forKey: "smartExtract") as? Bool ?? true }

@@ -440,7 +440,7 @@ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
 name = "packrat-cli"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "libc",
  "packrat-core",
@@ -448,14 +448,17 @@ dependencies = [
 
 [[package]]
 name = "packrat-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bzip2",
+ "crc32fast",
  "flate2",
  "libc",
  "liblzma",
  "serde_json",
  "sevenz-rust2",
+ "sha1",
+ "sha2",
  "tar",
  "zip",
  "zstd",
@@ -463,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "packrat-unrar"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "serde_json",
  "unrar",

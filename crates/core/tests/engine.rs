@@ -622,3 +622,31 @@ fn smart_extract_to_folder_avoids_double_folders() {
     assert!(at.join("hello.txt").is_file());
     assert!(fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".packrat")));
 }
+
+#[test]
+fn checksums_match_known_values_and_apple_tools() {
+    use packrat_core::Algo;
+    let d = scratch("sums");
+    let f = d.join("check.txt");
+    fs::write(&f, "123456789").unwrap();
+    // standard check values
+    assert_eq!(packrat_core::checksum_file(&f, Algo::Crc32).unwrap(), "cbf43926");
+    assert_eq!(packrat_core::checksum_file(&f, Algo::Crc64).unwrap(), "995dc9bbdf1939fa");
+    let src = make_tree(&d.join("in"));
+    let mut got = Vec::new();
+    packrat_core::checksums(&[src.clone(), f.clone()], &Algo::ALL, &mut Quiet, &mut |s| got.push(s)).unwrap();
+    assert!(got.iter().any(|s| s.name == "Sample Folder/sub/deeper/data.bin"));
+    assert!(!got.iter().any(|s| s.name.ends_with("link to hello")), "links are not followed");
+    for s in &got {
+        for (a, bits) in [(Algo::Sha1, "1"), (Algo::Sha256, "256"), (Algo::Sha512, "512")] {
+            let out = Command::new("/usr/bin/shasum").args(["-a", bits]).arg(&s.path).output().unwrap();
+            let want = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string();
+            assert_eq!(s.sums.iter().find(|x| x.0 == a).unwrap().1, want, "{} {:?}", s.name, a);
+        }
+    }
+    // cksum -o 3 is the POSIX CRC; macOS's "crc32" tool is not always there, so compare with zip's stored CRC
+    let z = d.join("c.zip");
+    packrat_core::create(&z, &[f.clone()], &CreateOptions { level: 0, ..Default::default() }, &mut Quiet).unwrap();
+    let mut za = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
+    assert_eq!(format!("{:08x}", za.by_index(0).unwrap().crc32()), "cbf43926");
+}

@@ -39,7 +39,8 @@ Right-click files in Finder > PackRat: Open Archive, Extract Here, Extract to "n
 Test Archive, Add to Archive…, Add to "name.7z" / "name.zip".
 Opens ZIP, 7z, RAR, tar, tar.gz, tar.bz2, tar.xz, tar.zst, gz, bz2, xz, zst, and split archives
 (name.7z.001, .002, …: open any piece). Add to Archive… can cut a new archive into pieces, and adds
-files to an archive that already exists. More: PackRat > Help.
+files to an archive that already exists. Checksums (CRC/SHA) can be switched on in Settings.
+More: PackRat > Help.
 Creates ZIP, 7z and tar kinds. RAR archives are extracted only, never created.
 Help: PackRat > Help > PackRat Help. Settings (themes, text size): PackRat > Settings…
 

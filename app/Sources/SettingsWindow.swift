@@ -27,10 +27,11 @@ final class SettingsWindow: ThemedWindow {
     private let format = NSPopUpButton()
     private let skipMac = NSButton(checkboxWithTitle: "When compressing: leave out Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
     private let extras = NSButton(checkboxWithTitle: "When extracting: put back Mac extras\n(tags, comments, resource forks)", target: nil, action: nil)
+    private let sums = NSButton(checkboxWithTitle: "Checksums in the Finder menu\n(CRC-32, CRC-64, SHA-1, SHA-256, SHA-512)", target: nil, action: nil)
     private let smart = NSButton(checkboxWithTitle: "Extract to \u{201C}name/\u{201D}: no double folders\n(an archive with one folder or file inside)", target: nil, action: nil)
 
     init() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 340), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: w)
         w.title = "PackRat Settings"
         w.isReleasedWhenClosed = false
@@ -41,7 +42,7 @@ final class SettingsWindow: ThemedWindow {
             c.target = self
             c.action = #selector(changed)
         }
-        for c in [skipMac, extras, smart] {
+        for c in [skipMac, extras, smart, sums] {
             c.target = self
             c.action = #selector(changed)
         }
@@ -52,6 +53,7 @@ final class SettingsWindow: ThemedWindow {
             [NSGridCell.emptyContentView, skipMac],
             [NSGridCell.emptyContentView, extras],
             [NSGridCell.emptyContentView, smart],
+            [NSGridCell.emptyContentView, sums],
             [NSGridCell.emptyContentView, label("Changes apply straight away.", size: 12.5, color: .secondaryLabelColor, wrap: 380)],
         ])
         grid.column(at: 0).xPlacement = .trailing
@@ -72,6 +74,7 @@ final class SettingsWindow: ThemedWindow {
         skipMac.state = Settings.skipMacFiles ? .on : .off
         extras.state = Settings.restoreMacExtras ? .on : .off
         smart.state = Settings.smartExtract ? .on : .off
+        sums.state = Settings.checksumMenu ? .on : .off
     }
 
     @objc private func changed() {
@@ -81,6 +84,7 @@ final class SettingsWindow: ThemedWindow {
         Settings.skipMacFiles = skipMac.state == .on
         Settings.restoreMacExtras = extras.state == .on
         Settings.smartExtract = smart.state == .on
+        if Settings.checksumMenu != (sums.state == .on) { Settings.checksumMenu = sums.state == .on }
     }
 
     func show() {
@@ -117,6 +121,9 @@ RAR archives are extracted only — never created (the RAR licence allows extrac
 PASSWORDS
 ZIP and 7z can be protected with AES-256. For 7z, "Encrypt file names" also hides the names.
 A forgotten password cannot be recovered — by anyone.
+
+CHECKSUMS (off unless you switch them on)
+Settings › "Checksums in the Finder menu" adds PackRat › Checksum ▸ CRC-32, CRC-64, SHA-1, SHA-256, SHA-512 or All of them to the right-click menu, and File › Calculate Checksums… here. Folders: every file in them gets its own line. The results window can copy or save them (one kind: the same format as the shasum tool, so "shasum -c" can check them later), and you can paste a checksum, for example from a download page, to see at once whether a file matches. SHA-256 is the usual choice for checking downloads; CRC values are quick but only catch accidental damage.
 
 SPLIT ARCHIVES
 Add to Archive… › "Split into pieces" cuts a new archive into pieces of the size you choose (for example 4092M for FAT32 USB sticks, or to email a big archive): Photos.7z.001, Photos.7z.002, … Keep all pieces in one folder. To open or extract, use any piece. Other archivers (7-Zip, Keka) read these pieces too.
@@ -160,6 +167,15 @@ final class HelpWindow: ThemedWindow {
     }
 }
 
+/// Shown only while Settings › "Checksums in the Finder menu" is on.
+private func checksumMenuItem(_ i: NSMenuItem) -> NSMenuItem {
+    i.isHidden = !Settings.checksumMenu
+    NotificationCenter.default.addObserver(forName: .packRatSettingsChanged, object: nil, queue: .main) { _ in
+        i.isHidden = !Settings.checksumMenu
+    }
+    return i
+}
+
 enum MenuBar {
     static func build(target: AppDelegate) {
         let main = NSMenu()
@@ -187,6 +203,7 @@ enum MenuBar {
         sub("File", [
             item("Compress…", #selector(AppDelegate.compressAsk), "n", target),
             item("Extract…", #selector(AppDelegate.extractAsk), "o", target),
+            checksumMenuItem(item("Calculate Checksums\u{2026}", #selector(AppDelegate.checksumAsk), "", target)),
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
         ])
