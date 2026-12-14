@@ -51,12 +51,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Services (right-click › Services / Quick Actions, like Keka's entries)
 
     private func serviceFiles(_ pb: NSPasteboard) -> [URL] {
-        pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            return urls
+        }
+        // the classic file-name list Finder sends to Services
+        let names = pb.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String] ?? []
+        return names.map { URL(fileURLWithPath: $0) }
     }
 
-    @objc func extractService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+    @objc func extractToFolderService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         gotWork = true
         perform(.extractToFolder, serviceFiles(pb))
+    }
+
+    @objc func extractHereService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        gotWork = true
+        perform(.extractHere, serviceFiles(pb))
+    }
+
+    @objc func addZipService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        gotWork = true
+        let files = serviceFiles(pb)
+        if !files.isEmpty { perform(.addZip, files) }
+    }
+
+    /// First start of a new version: switch the Finder menu on (unless the user turned it off) and
+    /// let macOS re-read PackRat's Services.
+    private func firstStartOfThisVersion() {
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let d = UserDefaults.standard
+        guard d.string(forKey: "lastVersion") != ver else { return }
+        d.set(ver, forKey: "lastVersion")
+        if d.object(forKey: "finderMenuWanted") as? Bool ?? true {
+            MainWindow.switchFinderMenu(on: true)
+        }
+        let pbs = Process()
+        pbs.executableURL = URL(fileURLWithPath: "/System/Library/CoreServices/pbs")
+        pbs.arguments = ["-update"]
+        try? pbs.run()
     }
 
     @objc func compressService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
@@ -81,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        firstStartOfThisVersion()
         // Started on its own (not by the Finder menu or an opened file): show the main window.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             if !self.gotWork { self.showMain() }
@@ -328,13 +361,15 @@ final class MainWindow: ThemedWindow {
         Themer.apply(window, resize: false)
     }
 
-    @objc private func toggleFinder() {
-        let ext = MainWindow.ownExtension
+    /// Register this copy's Finder menu and switch it on (or switch it off).
+    static func switchFinderMenu(on: Bool) {
+        let ext = ownExtension
         var cmds: [[String]]
-        switch MainWindow.finderMenu() {
-        case .on: cmds = [["-e", "ignore", "-i", finderExtensionID]]
-        case .otherCopy(let other): cmds = [["-r", other], ["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
-        default: cmds = [["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
+        switch finderMenu() {
+        case .on where !on, .off where !on: cmds = [["-e", "ignore", "-i", finderExtensionID]]
+        case .otherCopy(let other) where on: cmds = [["-r", other], ["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
+        case .on: cmds = []
+        default: cmds = on ? [["-a", ext.path], ["-e", "use", "-i", finderExtensionID]] : []
         }
         for c in cmds {
             let p = Process()
@@ -343,6 +378,13 @@ final class MainWindow: ThemedWindow {
             try? p.run()
             p.waitUntilExit()
         }
+    }
+
+    @objc private func toggleFinder() {
+        let turnOn: Bool
+        if case .on = MainWindow.finderMenu() { turnOn = false } else { turnOn = true }
+        UserDefaults.standard.set(turnOn, forKey: "finderMenuWanted")
+        MainWindow.switchFinderMenu(on: turnOn)
         // Finder starts the menu extension the next time you right-click
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshFinder() }
     }

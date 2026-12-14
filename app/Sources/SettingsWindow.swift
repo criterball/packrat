@@ -103,7 +103,7 @@ Right-click files or folders in Finder and choose PackRat:
 If the menu is missing: open PackRat and click "Turn on" (or "Use this copy") next to "Finder right-click menu", or switch on "PackRat Finder Menu" in System Settings › General › Login Items & Extensions › Finder. If it still does not appear, relaunch Finder (hold Option, right-click Finder in the Dock › Relaunch).
 
 SERVICES
-Right-click › Services (at the bottom of the menu) also offers "Extract with PackRat" and "Compress with PackRat". If they are missing: System Settings › Keyboard › Keyboard Shortcuts › Services › Files and Folders, tick them.
+Right-click › Services › PackRat (at the bottom of the menu) also offers Extract to Folder, Extract Here, Add to Archive… and Add to .zip. If they are missing: System Settings › Keyboard › Keyboard Shortcuts › Services › Files and Folders, tick them (or log out and in once after installing).
 
 FORMATS
 Opens: ZIP, 7z, RAR, tar, tar.gz, tar.bz2, tar.xz, tar.zst, gz, bz2, xz, zst.
