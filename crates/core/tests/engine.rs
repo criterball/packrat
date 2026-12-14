@@ -650,3 +650,41 @@ fn checksums_match_known_values_and_apple_tools() {
     let mut za = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
     assert_eq!(format!("{:08x}", za.by_index(0).unwrap().crc32()), "cbf43926");
 }
+
+#[test]
+fn more_compression_methods_inside_zip_and_7z() {
+    let d = scratch("methods");
+    let text: Vec<u8> = (0..20_000u32).flat_map(|i| format!("row {i} of some fairly repetitive text\n").into_bytes()).collect();
+    let x = ExtractOptions { overwrite: Overwrite::Replace, ..Default::default() };
+    // 7z made by the 7-Zip forks: Zstd, Brotli, LZ4, Deflate (and PPMd, BZip2 of 7-Zip itself)
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+    for (tag, m) in [("zstd", EncoderMethod::ZSTD), ("brotli", EncoderMethod::BROTLI), ("lz4", EncoderMethod::LZ4),
+                     ("deflate", EncoderMethod::DEFLATE), ("ppmd", EncoderMethod::PPMD), ("bzip2", EncoderMethod::BZIP2)] {
+        let a = d.join(format!("{tag}.7z"));
+        let mut w = ArchiveWriter::create(&a).unwrap();
+        w.set_content_methods(vec![m.into()]);
+        w.push_archive_entry(ArchiveEntry::new_file("t.txt"), Some(&text[..])).unwrap();
+        w.finish().unwrap();
+        packrat_core::test(&a, None, &mut Quiet).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let out = d.join(format!("out-{tag}"));
+        packrat_core::extract(&a, &out, &x, &mut Quiet).unwrap();
+        assert_eq!(fs::read(out.join("t.txt")).unwrap(), text, "{tag}");
+    }
+    // ZIP with PPMd and XZ
+    for (tag, m) in [("ppmd", zip::CompressionMethod::Ppmd), ("xz", zip::CompressionMethod::Xz)] {
+        let a = d.join(format!("{tag}.zip"));
+        let mut z = zip::ZipWriter::new(fs::File::create(&a).unwrap());
+        z.start_file("t.txt", zip::write::SimpleFileOptions::default().compression_method(m)).unwrap();
+        std::io::Write::write_all(&mut z, &text).unwrap();
+        z.finish().unwrap();
+        let out = d.join(format!("out-z{tag}"));
+        packrat_core::extract(&a, &out, &x, &mut Quiet).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert_eq!(fs::read(out.join("t.txt")).unwrap(), text, "{tag}");
+    }
+    // ZIP with Deflate64 (method 9, as Windows Explorer makes for big files)
+    let a = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/zip/deflate64.zip");
+    let out = d.join("out-d64");
+    packrat_core::extract(&a, &out, &x, &mut Quiet).unwrap();
+    let want: Vec<u8> = (0..3000).flat_map(|i| format!("line {i:05} of a Deflate64 test file\n").into_bytes()).collect();
+    assert_eq!(fs::read(out.join("deflate64.txt")).unwrap(), want);
+}
