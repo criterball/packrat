@@ -22,9 +22,8 @@ fn zerr(e: ZipError, ctx: &str) -> Error {
     }
 }
 
-fn open(path: &Path) -> Result<ZipArchive<std::io::BufReader<File>>> {
-    let f = File::open(path).map_err(io_err(path.display().to_string()))?;
-    ZipArchive::new(std::io::BufReader::new(f)).map_err(|e| zerr(e, &path.display().to_string()))
+pub(crate) fn open(path: &Path) -> Result<ZipArchive<Box<dyn crate::volumes::ReadSeek>>> {
+    ZipArchive::new(crate::volumes::open(path)?).map_err(|e| zerr(e, &path.display().to_string()))
 }
 
 fn to_time(d: Option<DateTime>) -> Option<std::time::SystemTime> {
@@ -82,6 +81,41 @@ fn dos_time(t: std::time::SystemTime) -> DateTime {
 pub(crate) fn create(tmp: &Path, items: &[Item], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<()> {
     let f = File::create(tmp).map_err(io_err(tmp.display().to_string()))?;
     let mut z = ZipWriter::new(BufWriter::new(f));
+    write_items(&mut z, items, opts, obs)?;
+    z.finish().map_err(|e| zerr(e, "finishing the archive"))?;
+    Ok(())
+}
+
+/// A new archive at `tmp`: the items of `old` whose names are not in `replaced` (copied as they
+/// are, still compressed and encrypted), then `items`.
+pub(crate) fn update(
+    old: &Path,
+    tmp: &Path,
+    items: &[Item],
+    replaced: &std::collections::HashSet<String>,
+    opts: &CreateOptions,
+    obs: &mut dyn Observer,
+) -> Result<()> {
+    let mut src = open(old)?;
+    let f = File::create(tmp).map_err(io_err(tmp.display().to_string()))?;
+    let mut z = ZipWriter::new(BufWriter::new(f));
+    for i in 0..src.len() {
+        let e = src.by_index_raw(i).map_err(|e| zerr(e, "entry"))?;
+        let name = e.name().map_err(|e| zerr(e, "name"))?.into_owned();
+        if replaced.contains(crate::update::key(&name)) {
+            continue;
+        }
+        z.raw_copy_file(e).map_err(|e| zerr(e, &name))?;
+        if obs.cancelled() {
+            return Err(Error::Cancelled);
+        }
+    }
+    write_items(&mut z, items, opts, obs)?;
+    z.finish().map_err(|e| zerr(e, "finishing the archive"))?;
+    Ok(())
+}
+
+fn write_items<W: std::io::Write + std::io::Seek>(z: &mut ZipWriter<W>, items: &[Item], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<()> {
     let total: u64 = items.iter().map(|i| i.size).sum();
     let mut done = 0u64;
     let method = if opts.level == 0 { CompressionMethod::Stored } else { CompressionMethod::Deflated };
@@ -103,12 +137,11 @@ pub(crate) fn create(tmp: &Path, items: &[Item], opts: &CreateOptions, obs: &mut
             z.start_file(&it.name, o).map_err(|e| zerr(e, &it.name))?;
             let src = File::open(&it.path).map_err(io_err(it.path.display().to_string()))?;
             let mut r = ProgressReader { inner: src, done: &mut done, total, name: &it.name, obs };
-            std::io::copy(&mut r, &mut z).map_err(|e| walk::map_cancel(e, &it.name))?;
+            std::io::copy(&mut r, z).map_err(|e| walk::map_cancel(e, &it.name))?;
         }
         if obs.cancelled() {
             return Err(Error::Cancelled);
         }
     }
-    z.finish().map_err(|e| zerr(e, "finishing the archive"))?;
     Ok(())
 }

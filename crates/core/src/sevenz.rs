@@ -44,7 +44,7 @@ fn entry_of(f: &ArchiveEntry) -> Entry {
 }
 
 pub(crate) fn list(path: &Path, password: Option<&str>) -> Result<Vec<Entry>> {
-    let r = ArchiveReader::open(path, pw(password)).map_err(|e| serr(e, &path.display().to_string()))?;
+    let r = ArchiveReader::new(crate::volumes::open(path)?, pw(password)).map_err(|e| serr(e, &path.display().to_string()))?;
     Ok(r.archive().files.iter().filter(|f| !f.is_anti_item).map(entry_of).collect())
 }
 
@@ -60,7 +60,7 @@ fn wrong_password(e: Error, password: Option<&str>) -> Error {
 }
 
 pub(crate) fn extract(path: &Path, password: Option<&str>, sink: &mut Sink, obs: &mut dyn Observer) -> Result<()> {
-    let mut r = ArchiveReader::open(path, pw(password)).map_err(|e| serr(e, &path.display().to_string()))?;
+    let mut r = ArchiveReader::new(crate::volumes::open(path)?, pw(password)).map_err(|e| serr(e, &path.display().to_string()))?;
     sink.total = r.archive().files.iter().map(|f| f.size()).sum();
     let mut failure: Option<Error> = None;
     let res = r.for_each_entries(|f, rd| {

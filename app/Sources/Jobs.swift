@@ -31,6 +31,12 @@ struct AddSettings {
     var password: String? = nil
     var encryptNames = false
     var keepMacFiles = false
+    /// Cut into pieces of this size ("100M"); new archives only.
+    var volume: String? = nil
+    /// Adding to an existing archive: into this folder of it.
+    var into: String? = nil
+    /// Called after it worked (the archive browser reloads).
+    var after: (() -> Void)? = nil
 }
 
 enum Job {
@@ -48,7 +54,9 @@ enum Job {
         switch self {
         case .extract(let a, _, _): return "Extracting \u{201C}\(a.lastPathComponent)\u{201D}"
         case .test(let a): return "Testing \u{201C}\(a.lastPathComponent)\u{201D}"
-        case .add(_, let s): return "Creating \u{201C}\(s.archive.lastPathComponent)\u{201D}"
+        case .add(_, let s):
+            return FileManager.default.fileExists(atPath: s.archive.path)
+                ? "Adding to \u{201C}\(s.archive.lastPathComponent)\u{201D}" : "Creating \u{201C}\(s.archive.lastPathComponent)\u{201D}"
         }
     }
 }
@@ -63,9 +71,13 @@ func suggestedBase(_ items: [URL]) -> String {
     return isDir.boolValue ? first.lastPathComponent : first.deletingPathExtension().lastPathComponent
 }
 
-/// "Photos.zip" -> "Photos 2.zip" if it exists (PackRat never silently adds to an existing archive).
+/// "Photos.zip" -> "Photos 2.zip" if it (or its first piece "Photos.zip.001") exists: the
+/// one-click "Add to" items never change an existing archive.
 func freeURL(_ u: URL) -> URL {
-    if !FileManager.default.fileExists(atPath: u.path) { return u }
+    func taken(_ c: URL) -> Bool {
+        FileManager.default.fileExists(atPath: c.path) || FileManager.default.fileExists(atPath: c.path + ".001")
+    }
+    if !taken(u) { return u }
     let dir = u.deletingLastPathComponent()
     let name = u.lastPathComponent
     // keep double extensions like .tar.gz together
@@ -74,15 +86,37 @@ func freeURL(_ u: URL) -> URL {
     let stem = String(name.dropLast(ext.count))
     for n in 2... {
         let c = dir.appendingPathComponent("\(stem) \(n)\(ext)")
-        if !FileManager.default.fileExists(atPath: c.path) { return c }
+        if !taken(c) { return c }
     }
     return u
 }
 
 let archiveExtensions = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar"]
 
+/// A piece of a split archive: "name.7z.001", "name.zip.002", …
+func isPiece(_ u: URL) -> Bool {
+    let e = u.pathExtension
+    return e.count >= 3 && e.allSatisfy(\.isASCII) && e.allSatisfy(\.isNumber)
+        && archiveExtensions.contains(u.deletingPathExtension().pathExtension.lowercased())
+}
+
 func isArchive(_ u: URL) -> Bool {
-    archiveExtensions.contains(u.pathExtension.lowercased())
+    archiveExtensions.contains(u.pathExtension.lowercased()) || isPiece(u)
+}
+
+/// The archives among `urls`, each split archive once (as its first piece, which stands for all).
+func archivesIn(_ urls: [URL]) -> [URL] {
+    var seen = Set<String>()
+    var out: [URL] = []
+    for u in urls where isArchive(u) {
+        var a = u
+        if isPiece(u) {
+            let digits = u.pathExtension.count
+            a = u.deletingPathExtension().appendingPathExtension(String(repeating: "0", count: digits - 1) + "1")
+        }
+        if seen.insert(a.path).inserted { out.append(a) }
+    }
+    return out
 }
 
 /// Runs one job: progress window, questions, errors.
@@ -120,7 +154,9 @@ final class JobRunner {
             if !Settings.restoreMacExtras { x.append("--no-mac-extras") }
             switch dest {
             case .here: x.append("--here")
-            case .toFolder: x.append("--to-folder")
+            case .toFolder:
+                x.append("--to-folder")
+                if !Settings.smartExtract { x.append("--plain-folder") }
             case .folder(let f): x += ["-o", f.path]
             }
             return x
@@ -130,6 +166,8 @@ final class JobRunner {
             var x = ["add", s.archive.path] + inputs.map { $0.path } + ["--format", s.format, "--level", String(s.level)]
             if s.encryptNames { x.append("--encrypt-names") }
             if s.keepMacFiles { x.append("--keep-mac-files") }
+            if let v = s.volume { x += ["--volume", v] }
+            if let i = s.into { x += ["--into", i] }
             return x
         }
     }
@@ -185,6 +223,7 @@ final class JobRunner {
             if case .extract(_, .folder(let d), let sel) = job, let f = sel.openAfter {
                 NSWorkspace.shared.open(d.appendingPathComponent(f))
             }
+            if case .add(_, let s) = job { s.after?() }
             if case .test(let a) = job {
                 let files = (result?["files"] as? NSNumber)?.intValue ?? 0
                 Dialogs.info("No errors", "\u{201C}\(a.lastPathComponent)\u{201D} is intact: \(files) file(s) checked.")
@@ -222,7 +261,8 @@ final class JobRunner {
     private func fail(_ message: String) {
         Dialogs.error(job.title.replacingOccurrences(of: "Extracting", with: "Could not extract")
             .replacingOccurrences(of: "Testing", with: "Could not test")
-            .replacingOccurrences(of: "Creating", with: "Could not create"), message)
+            .replacingOccurrences(of: "Creating", with: "Could not create")
+            .replacingOccurrences(of: "Adding to", with: "Could not add to"), message)
     }
 
     private func done() {

@@ -13,11 +13,14 @@ mod safe;
 mod sevenz;
 mod streams;
 mod tarf;
+mod update;
+mod volumes;
 mod walk;
 mod zipf;
 
 pub use format::Format;
 pub use safe::{Conflict, ExtractOptions, Overwrite};
+pub use volumes::{first_volume, is_split, parse_size};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -92,13 +95,30 @@ pub struct Quiet;
 impl Observer for Quiet {}
 
 /// Which archive format a path is (by content, then by name).
+/// A piece of a split archive ("x.7z.002") stands for the whole archive.
 pub fn detect(path: &Path) -> Result<Format> {
-    format::detect(path)
+    format::detect(&first_volume(path))
+}
+
+/// The archive's name without its extension(s) and piece number ("Photos.tar.gz",
+/// "Photos.7z.001" -> "Photos"); used for "Extract to name/".
+pub fn stem(archive: &Path) -> Result<String> {
+    Ok(detect(archive)?.stem(&volumes::logical_name(&first_volume(archive))))
+}
+
+fn split_rar(f: Format, archive: &Path) -> Result<()> {
+    if f == Format::Rar && is_split(archive) {
+        return Err(Error::Unsupported("RAR archives cut into .001 pieces (join the pieces first)".into()));
+    }
+    Ok(())
 }
 
 /// List the items of an archive.
 pub fn list(archive: &Path, password: Option<&str>) -> Result<Vec<Entry>> {
-    match detect(archive)? {
+    let archive = &first_volume(archive);
+    let f = detect(archive)?;
+    split_rar(f, archive)?;
+    match f {
         Format::Zip => zipf::list(archive, password),
         Format::SevenZ => sevenz::list(archive, password),
         Format::Rar => rar::list(archive, password),
@@ -135,7 +155,10 @@ pub fn test(archive: &Path, password: Option<&str>, obs: &mut dyn Observer) -> R
 }
 
 fn run_extract(archive: &Path, password: Option<&str>, sink: &mut safe::Sink, obs: &mut dyn Observer) -> Result<()> {
-    match detect(archive)? {
+    let archive = &first_volume(archive);
+    let f = detect(archive)?;
+    split_rar(f, archive)?;
+    match f {
         Format::Zip => zipf::extract(archive, password, sink, obs),
         Format::SevenZ => sevenz::extract(archive, password, sink, obs),
         Format::Rar => rar::extract(archive, password, sink, obs),
@@ -156,17 +179,22 @@ pub struct CreateOptions {
     pub encrypt_names: bool,
     /// Leave out the Mac's .DS_Store, ._* and __MACOSX items (default true).
     pub skip_mac_junk: bool,
+    /// Cut the archive into pieces of this many bytes ("name.7z.001", "name.7z.002", …).
+    pub volume_size: Option<u64>,
+    /// `add` only: put the new items into this folder of the archive ("Photos/2024").
+    pub into: Option<String>,
 }
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions { format: Format::Zip, level: 5, password: None, encrypt_names: false, skip_mac_junk: true }
+        CreateOptions { format: Format::Zip, level: 5, password: None, encrypt_names: false, skip_mac_junk: true, volume_size: None, into: None }
     }
 }
 
 /// Create `archive` from `inputs` (files and folders). Items are named relative to the folder that
 /// holds the first input, as 7-Zip does. Written to a temporary file, renamed when complete.
-pub fn create(archive: &Path, inputs: &[PathBuf], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<()> {
+/// Returns the files written (one, or the pieces "name.7z.001", … with `volume_size`).
+pub fn create(archive: &Path, inputs: &[PathBuf], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<Vec<PathBuf>> {
     if opts.format == Format::Rar {
         return Err(Error::Unsupported("creating RAR archives (licence: extract only)".into()));
     }
@@ -174,19 +202,92 @@ pub fn create(archive: &Path, inputs: &[PathBuf], opts: &CreateOptions, obs: &mu
         return Err(Error::Unsupported(format!("passwords for {} (use ZIP or 7z)", opts.format.name())));
     }
     let items = walk::collect(inputs, opts.skip_mac_junk)?;
+    write_archive(archive, &items, opts, obs)
+}
+
+/// Add `inputs` to the existing `archive` (its own format; `opts.format` and `volume_size` are
+/// ignored). Items with the same name are replaced. Not for RAR, single-file streams or archives
+/// cut into pieces.
+pub fn add(archive: &Path, inputs: &[PathBuf], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<Vec<PathBuf>> {
+    update::add(archive, inputs, opts, obs)
+}
+
+/// "Extract to name/": into a new folder next to the archive, named after it ("name 2" when
+/// taken). With `smart`, an archive that holds a single item (one folder or one file) gets no
+/// extra folder around it: "Photos.zip" holding "Photos/…" gives "Photos/", not
+/// "Photos/Photos/"; if "Photos" exists already, "Photos 2/" (as Archive Utility does). A single
+/// file whose name is taken stays inside the new folder. Returns where the result is.
+pub fn extract_to_folder(archive: &Path, smart: bool, opts: &ExtractOptions, obs: &mut dyn Observer) -> Result<(Summary, PathBuf)> {
+    let archive = first_volume(archive);
+    let parent = archive.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+    let dest = free_path(&parent.join(stem(&archive)?));
+    let s = extract(&archive, &dest, opts, obs)?;
+    if !smart {
+        return Ok((s, dest));
+    }
+    let kids: Vec<std::fs::DirEntry> = match std::fs::read_dir(&dest) {
+        Ok(rd) => rd.flatten().collect(),
+        Err(_) => return Ok((s, dest)),
+    };
+    if kids.len() != 1 {
+        return Ok((s, dest));
+    }
+    let only = kids[0].path();
+    let mut target = parent.join(kids[0].file_name());
+    if target != dest && std::fs::symlink_metadata(&target).is_ok() {
+        let only_is_dir = std::fs::symlink_metadata(&only).map(|m| m.is_dir()).unwrap_or(false);
+        if !only_is_dir {
+            return Ok((s, dest));
+        }
+        // "Photos 2", "Photos 3", … — our own new folder counts as free
+        let base = target.to_string_lossy().into_owned();
+        target = (2..).map(|n| PathBuf::from(format!("{base} {n}"))).find(|c| *c == dest || std::fs::symlink_metadata(c).is_err()).unwrap();
+    }
+    // via a temporary name: the target may be the folder itself ("Photos/Photos" -> "Photos")
+    let tmp = free_path(&parent.join(format!(".packrat-move-{}", std::process::id())));
+    if std::fs::rename(&only, &tmp).is_err() {
+        return Ok((s, dest));
+    }
+    if std::fs::remove_dir(&dest).is_err() {
+        let _ = std::fs::rename(&tmp, &only);
+        return Ok((s, dest));
+    }
+    std::fs::rename(&tmp, &target).map_err(io_err(target.display().to_string()))?;
+    Ok((s, target))
+}
+
+/// "name" -> "name 2", "name 3", … (first name not in use).
+fn free_path(p: &Path) -> PathBuf {
+    if std::fs::symlink_metadata(p).is_err() {
+        return p.to_path_buf();
+    }
+    let base = p.to_string_lossy().into_owned();
+    (2..).map(|n| PathBuf::from(format!("{base} {n}"))).find(|c| std::fs::symlink_metadata(c).is_err()).unwrap()
+}
+
+/// Write `items` as a new archive (temporary file, then renamed or cut into pieces).
+/// Returns the files written.
+fn write_archive(archive: &Path, items: &[walk::Item], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<Vec<PathBuf>> {
+    if opts.volume_size.is_some() {
+        volumes::check_free(archive)?;
+    }
     if opts.format.is_single_stream() && (items.len() != 1 || items[0].is_dir) {
         return Err(Error::Unsupported(format!("{} holds exactly one file (use a tar.{} for more)", opts.format.name(), opts.format.extension())));
     }
     let tmp = partial_name(archive);
     let r = match opts.format {
-        Format::Zip => zipf::create(&tmp, &items, opts, obs),
-        Format::SevenZ => sevenz::create(&tmp, &items, opts, obs),
-        f if f.is_tar() => tarf::create(&tmp, &items, f, opts, obs),
+        Format::Zip => zipf::create(&tmp, items, opts, obs),
+        Format::SevenZ => sevenz::create(&tmp, items, opts, obs),
+        f if f.is_tar() => tarf::create(&tmp, items, f, opts, obs),
         f if f.is_single_stream() => streams::create(&tmp, &items[0], f, opts, obs),
         f => Err(Error::Unsupported(format!("creating {} archives", f.name()))),
     };
+    let r = r.and_then(|()| match opts.volume_size {
+        Some(size) => volumes::split(&tmp, archive, size),
+        None => std::fs::rename(&tmp, archive).map(|()| vec![archive.to_path_buf()]).map_err(io_err(archive.display().to_string())),
+    });
     match r {
-        Ok(()) => std::fs::rename(&tmp, archive).map_err(io_err(archive.display().to_string())),
+        Ok(v) => Ok(v),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)

@@ -446,3 +446,179 @@ fn extracting_selected_items_from_inside_a_folder() {
         assert_eq!(fs::read(dest.join("sub/deeper/data.bin")).unwrap(), fs::read(src.join("sub/deeper/data.bin")).unwrap());
     }
 }
+
+fn opts(f: Format) -> ExtractOptions {
+    let _ = f;
+    ExtractOptions { overwrite: Overwrite::Replace, ..Default::default() }
+}
+
+#[test]
+fn split_archives_are_cut_and_read_back_from_any_piece() {
+    let d = scratch("split");
+    let src = make_tree(&d.join("in"));
+    // incompressible data so the archive is bigger than one piece
+    let mut x = 12345u64;
+    let noise: Vec<u8> = (0..400_000).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+    fs::write(src.join("noise.bin"), &noise).unwrap();
+    let want = without_junk(snapshot(&src));
+    for f in [Format::Zip, Format::SevenZ, Format::TarGz] {
+        let arc = d.join(format!("s.{}", f.extension()));
+        let o = CreateOptions { format: f, volume_size: Some(100 * 1024), ..Default::default() };
+        let pieces = packrat_core::create(&arc, &[src.clone()], &o, &mut Quiet).unwrap();
+        assert!(pieces.len() >= 4, "{f:?}: {pieces:?}");
+        assert!(!arc.exists(), "{f:?}: unsplit file left behind");
+        assert!(pieces[0].to_string_lossy().ends_with(".001"));
+        for p in &pieces[..pieces.len() - 1] {
+            assert_eq!(fs::metadata(p).unwrap().len(), 100 * 1024, "{f:?}: {p:?}");
+        }
+        // any piece stands for the whole archive
+        let third = &pieces[2];
+        assert_eq!(packrat_core::first_volume(third), pieces[0]);
+        assert_eq!(packrat_core::detect(third).unwrap(), f);
+        assert_eq!(packrat_core::stem(third).unwrap(), "s");
+        assert!(packrat_core::list(third, None).unwrap().iter().any(|e| e.name.ends_with("noise.bin")));
+        packrat_core::test(&pieces[0], None, &mut Quiet).unwrap();
+        let out = d.join(format!("out-{}", f.extension()));
+        packrat_core::extract(third, &out, &opts(f), &mut Quiet).unwrap();
+        assert_eq!(snapshot(&out.join("Sample Folder")), want, "{f:?}");
+        // pieces of an earlier archive are never overwritten
+        let again = packrat_core::create(&arc, &[src.clone()], &o, &mut Quiet);
+        assert!(again.is_err(), "{f:?}");
+        // adding to a split archive is refused
+        assert!(matches!(packrat_core::add(&pieces[0], &[src.clone()], &CreateOptions::default(), &mut Quiet), Err(Error::Unsupported(_))));
+    }
+    // joined pieces are an ordinary ZIP for other tools
+    let joined = d.join("joined.zip");
+    let mut all = Vec::new();
+    for i in 1..=20 {
+        let p = d.join(format!("s.zip.{i:03}"));
+        if !p.exists() {
+            break;
+        }
+        all.extend(fs::read(p).unwrap());
+    }
+    fs::write(&joined, all).unwrap();
+    let st = Command::new("/usr/bin/unzip").arg("-tq").arg(&joined).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stdout));
+    // small enough for one piece: no numbering
+    let small = d.join("small.zip");
+    let files = packrat_core::create(&small, &[src.join("hello.txt")], &CreateOptions { volume_size: Some(1 << 20), ..Default::default() }, &mut Quiet).unwrap();
+    assert_eq!(files, vec![small.clone()]);
+    assert_eq!(packrat_core::parse_size("100M"), Some(100 << 20));
+    assert_eq!(packrat_core::parse_size("1.5g"), Some(3 << 29));
+    assert_eq!(packrat_core::parse_size("12"), None);
+}
+
+#[test]
+fn adding_files_to_an_existing_archive() {
+    let d = scratch("add");
+    let src = make_tree(&d.join("in"));
+    let extra = d.join("extra");
+    fs::create_dir_all(&extra).unwrap();
+    fs::write(extra.join("new.txt"), "new file\n").unwrap();
+    for f in [Format::Zip, Format::SevenZ, Format::Tar, Format::TarGz, Format::TarZst] {
+        let arc = d.join(format!("a.{}", f.extension()));
+        packrat_core::create(&arc, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        // a changed copy of the folder replaces items with the same names, keeps the rest
+        let changed = d.join(format!("changed-{}", f.extension())).join("Sample Folder");
+        fs::create_dir_all(&changed).unwrap();
+        fs::write(changed.join("hello.txt"), "replaced\n").unwrap();
+        packrat_core::add(&arc, &[changed.clone(), extra.join("new.txt")], &CreateOptions { format: Format::Zip, ..Default::default() }, &mut Quiet).unwrap();
+        assert_eq!(packrat_core::detect(&arc).unwrap(), f, "keeps its own format");
+        let out = d.join(format!("out-{}", f.extension()));
+        packrat_core::extract(&arc, &out, &opts(f), &mut Quiet).unwrap();
+        let mut want = without_junk(snapshot(&src));
+        want.insert("hello.txt".into(), Node::File(b"replaced\n".to_vec(), 0));
+        assert_eq!(snapshot(&out.join("Sample Folder")), want, "{f:?}");
+        assert_eq!(fs::read(out.join("new.txt")).unwrap(), b"new file\n");
+        let names: Vec<String> = packrat_core::list(&arc, None).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names.iter().filter(|n| n.trim_end_matches('/') == "Sample Folder/hello.txt").count(), 1, "{f:?}: {names:?}");
+        assert!(fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".packrat")), "{f:?}: temporary files left");
+    }
+    // into a folder of the archive
+    let z = d.join("into.zip");
+    packrat_core::create(&z, &[src.clone()], &CreateOptions::default(), &mut Quiet).unwrap();
+    packrat_core::add(&z, &[extra.join("new.txt")], &CreateOptions { into: Some("Sample Folder/sub/".into()), ..Default::default() }, &mut Quiet).unwrap();
+    assert!(packrat_core::list(&z, None).unwrap().iter().any(|e| e.name == "Sample Folder/sub/new.txt"));
+    let bad = CreateOptions { into: Some("../up".into()), ..Default::default() };
+    assert!(packrat_core::add(&z, &[extra.join("new.txt")], &bad, &mut Quiet).is_err());
+    // ZIP: old encrypted items are copied as they are; new ones use the password given
+    let z = d.join("pw.zip");
+    packrat_core::create(&z, &[src.join("hello.txt")], &CreateOptions { password: Some("old".into()), ..Default::default() }, &mut Quiet).unwrap();
+    packrat_core::add(&z, &[extra.join("new.txt")], &CreateOptions::default(), &mut Quiet).unwrap();
+    let out = d.join("out-pw");
+    packrat_core::extract(&z, &out, &ExtractOptions { password: Some("old".into()), ..opts(Format::Zip) }, &mut Quiet).unwrap();
+    assert_eq!(fs::read(out.join("hello.txt")).unwrap(), b"hello world\n");
+    assert_eq!(fs::read(out.join("new.txt")).unwrap(), b"new file\n");
+    // 7z with hidden names: needs the password, and the archive is untouched without it
+    let s = d.join("pw.7z");
+    let o = CreateOptions { format: Format::SevenZ, password: Some("pw".into()), encrypt_names: true, ..Default::default() };
+    packrat_core::create(&s, &[src.clone()], &o, &mut Quiet).unwrap();
+    let before = fs::read(&s).unwrap();
+    let r = packrat_core::add(&s, &[extra.join("new.txt")], &CreateOptions { format: Format::SevenZ, ..Default::default() }, &mut Quiet);
+    assert!(matches!(r, Err(Error::Password { .. })), "{r:?}");
+    assert_eq!(fs::read(&s).unwrap(), before);
+    packrat_core::add(&s, &[extra.join("new.txt")], &o, &mut Quiet).unwrap();
+    assert!(packrat_core::list(&s, None).is_err(), "names still hidden");
+    assert!(packrat_core::list(&s, Some("pw")).unwrap().iter().any(|e| e.name == "new.txt"));
+    // cancelled: the archive stays as it was
+    let z2 = d.join("cancel.zip");
+    packrat_core::create(&z2, &[src.clone()], &CreateOptions::default(), &mut Quiet).unwrap();
+    let before = fs::read(&z2).unwrap();
+    struct Stop;
+    impl Observer for Stop {
+        fn cancelled(&mut self) -> bool {
+            true
+        }
+    }
+    assert!(matches!(packrat_core::add(&z2, &[src.clone()], &CreateOptions::default(), &mut Stop), Err(Error::Cancelled)));
+    assert_eq!(fs::read(&z2).unwrap(), before);
+    // never for RAR or single-file streams
+    let gz = d.join("one.gz");
+    packrat_core::create(&gz, &[src.join("hello.txt")], &CreateOptions { format: Format::Gz, ..Default::default() }, &mut Quiet).unwrap();
+    assert!(matches!(packrat_core::add(&gz, &[extra.join("new.txt")], &CreateOptions::default(), &mut Quiet), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn smart_extract_to_folder_avoids_double_folders() {
+    let d = scratch("smart");
+    let src = make_tree(&d.join("in"));
+    let x = opts(Format::Zip);
+    // one folder inside, named like the archive: "Sample Folder.zip" -> "Sample Folder/"
+    let a = d.join("Sample Folder.zip");
+    packrat_core::create(&a, &[src.clone()], &CreateOptions::default(), &mut Quiet).unwrap();
+    let (_, at) = packrat_core::extract_to_folder(&a, true, &x, &mut Quiet).unwrap();
+    assert_eq!(at, d.join("Sample Folder"));
+    assert!(at.join("hello.txt").is_file());
+    // again: "Sample Folder" is taken now, so it becomes "Sample Folder 2/" (still no double folder)
+    let (_, at2) = packrat_core::extract_to_folder(&a, true, &x, &mut Quiet).unwrap();
+    assert_eq!(at2, d.join("Sample Folder 2"));
+    assert!(at2.join("hello.txt").is_file());
+    // a differently named archive holding that folder, while "Sample Folder" and "… 2" exist
+    let a2 = d.join("backup.zip");
+    fs::copy(&a, &a2).unwrap();
+    let (_, at3) = packrat_core::extract_to_folder(&a2, true, &x, &mut Quiet).unwrap();
+    assert_eq!(at3, d.join("Sample Folder 3"));
+    assert!(at3.join("hello.txt").is_file());
+    assert!(!d.join("backup").exists());
+    // one file inside: lands next to the archive
+    let b = d.join("report.zip");
+    packrat_core::create(&b, &[src.join("hello.txt")], &CreateOptions::default(), &mut Quiet).unwrap();
+    let (_, at) = packrat_core::extract_to_folder(&b, true, &x, &mut Quiet).unwrap();
+    assert_eq!(at, d.join("hello.txt"));
+    // …and when that name is taken, it stays in a folder named after the archive
+    let (_, at) = packrat_core::extract_to_folder(&b, true, &x, &mut Quiet).unwrap();
+    assert_eq!(at, d.join("report"));
+    assert!(at.join("hello.txt").is_file());
+    // several items: a folder named after the archive
+    let c = d.join("several.7z");
+    packrat_core::create(&c, &[src.join("hello.txt"), src.join("sub")], &CreateOptions { format: Format::SevenZ, ..Default::default() }, &mut Quiet).unwrap();
+    let (_, at) = packrat_core::extract_to_folder(&c, true, &x, &mut Quiet).unwrap();
+    assert_eq!(at, d.join("several"));
+    assert!(at.join("hello.txt").is_file() && at.join("sub").is_dir());
+    // not smart: always the folder
+    let (_, at) = packrat_core::extract_to_folder(&b, false, &x, &mut Quiet).unwrap();
+    assert_eq!(at, d.join("report 2"));
+    assert!(at.join("hello.txt").is_file());
+    assert!(fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".packrat")));
+}

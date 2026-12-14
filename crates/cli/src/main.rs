@@ -16,9 +16,15 @@ usage:
   packrat extract <archive> [-o <folder> | --here | --to-folder] [--overwrite ask|replace|skip|rename]
                             [--only <name>]... [--base <folder>] [--no-mac-extras] [--password-stdin] [--json]
       --here       into the archive's own folder (\"Extract Here\")
-      --to-folder  into a new folder named after the archive (\"Extract to name/\"; default)
+      --to-folder  into a new folder named after the archive (\"Extract to name/\"; default). An archive
+                   holding one folder or one file gets no extra folder around it (no name/name/);
+                   --plain-folder always makes the folder.
   packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|gz|bz2|xz|zst]
-                            [--level 0-9] [--password-stdin] [--encrypt-names] [--keep-mac-files] [--json]
+                            [--level 0-9] [--volume 100M] [--password-stdin] [--encrypt-names] [--keep-mac-files] [--json]
+      An existing archive gets the files added (same names replaced; its own format is kept).
+      --into FOLDER puts the added items into that folder of an existing archive.
+      --volume SIZE cuts a new archive into pieces name.001, name.002, … (k/m/g = KiB/MiB/GiB).
+  Split archives: give any piece (name.7z.001) to list, test or extract.
   --password-stdin reads the password from the first line of standard input.
   --json writes one JSON event per line; conflicts are then answered on standard input with
   replace | skip | rename | cancel.";
@@ -147,7 +153,7 @@ fn password(args: &[String], cli: &mut Cli) -> Option<String> {
 
 /// Positional arguments (not flags, not flag values).
 fn positional(args: &[String]) -> Vec<String> {
-    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base"];
+    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base", "--volume", "--into"];
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -198,7 +204,7 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                         json_str(&e.name), e.is_dir, e.is_symlink, e.size, e.packed, e.encrypted
                     ));
                 } else {
-                    println!("{:>12} {:>12} {}{}", e.size, e.packed, e.name, if e.is_dir { "/" } else { "" });
+                    println!("{:>12} {:>12} {}{}", e.size, e.packed, e.name, if e.is_dir && !e.name.ends_with('/') { "/" } else { "" });
                 }
             }
             if cli.json {
@@ -219,17 +225,15 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
         }
         "extract" | "x" | "e" => {
             let pw = password(args, cli);
-            let parent = archive.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-            let fname = archive.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let fmt = packrat_core::detect(&archive)?;
+            let archive = packrat_core::first_volume(&archive);
+            let parent = archive.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+            packrat_core::detect(&archive)?;
             let dest = if let Some(o) = opt(args, "-o") {
-                PathBuf::from(o)
+                Some(PathBuf::from(o))
             } else if args.iter().any(|a| a == "--here") {
-                parent
+                Some(parent)
             } else {
-                // "Extract to name/" — a free folder name, like 7-Zip/Finder
-                let d = parent.join(fmt.stem(&fname));
-                if d.exists() { free_dir(&d) } else { d }
+                None // "Extract to name/"
             };
             let overwrite = match opt(args, "--overwrite").unwrap_or(if cli.json { "ask" } else { "rename" }) {
                 "replace" => Overwrite::Replace,
@@ -241,7 +245,10 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
             let only: Vec<String> = args.windows(2).filter(|w| w[0] == "--only").map(|w| w[1].clone()).collect();
             let base = opt(args, "--base").map(str::to_string);
             let opts = ExtractOptions { password: pw, overwrite, mac_extras: !args.iter().any(|a| a == "--no-mac-extras"), only, base, ..Default::default() };
-            let s = packrat_core::extract(&archive, &dest, &opts, cli)?;
+            let (s, dest) = match dest {
+                Some(d) => (packrat_core::extract(&archive, &d, &opts, cli)?, d),
+                None => packrat_core::extract_to_folder(&archive, !args.iter().any(|a| a == "--plain-folder"), &opts, cli)?,
+            };
             if cli.json {
                 cli.emit(summary_json(&s, Some(&dest)));
             } else {
@@ -270,6 +277,10 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 }
             };
             let level = opt(args, "--level").and_then(|l| l.parse().ok()).unwrap_or(5);
+            let volume_size = match opt(args, "--volume") {
+                Some(v) => Some(packrat_core::parse_size(v).ok_or_else(|| Error::Unsupported(format!("piece size {v} (use e.g. 100M, at least 1K)")))?),
+                None => None,
+            };
             let pw = password(args, cli);
             let opts = CreateOptions {
                 format,
@@ -277,13 +288,31 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 password: pw,
                 encrypt_names: args.iter().any(|a| a == "--encrypt-names"),
                 skip_mac_junk: !args.iter().any(|a| a == "--keep-mac-files"),
+                volume_size,
+                into: opt(args, "--into").map(str::to_string),
             };
-            packrat_core::create(&archive, &inputs, &opts, cli)?;
-            let size = std::fs::metadata(&archive).map(|m| m.len()).unwrap_or(0);
-            if cli.json {
-                cli.emit(format!("{{\"event\":\"done\",\"archive\":{},\"size\":{size}}}", json_str(&archive.display().to_string())));
+            let existing = archive.exists();
+            if existing && volume_size.is_some() {
+                return Err(Error::Unsupported("cutting an existing archive into pieces (make a new one)".into()));
+            }
+            let files = if existing {
+                packrat_core::add(&archive, &inputs, &opts, cli)?
             } else {
-                eprintln!("\rCreated {} ({} bytes, {})", archive.display(), size, format.name());
+                packrat_core::create(&archive, &inputs, &opts, cli)?
+            };
+            let size: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+            let updated = existing;
+            if cli.json {
+                let list: Vec<String> = files.iter().map(|f| json_str(&f.display().to_string())).collect();
+                cli.emit(format!(
+                    "{{\"event\":\"done\",\"archive\":{},\"size\":{size},\"updated\":{updated},\"files\":[{}]}}",
+                    json_str(&files[0].display().to_string()),
+                    list.join(",")
+                ));
+            } else if files.len() > 1 {
+                eprintln!("\rCreated {} pieces ({} bytes, {}): {} …", files.len(), size, format.name(), files[0].display());
+            } else {
+                eprintln!("\r{} {} ({} bytes)", if updated { "Updated" } else { "Created" }, archive.display(), size);
             }
             Ok(())
         }
@@ -292,10 +321,4 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
             Err(Error::Unsupported(format!("command {cmd}")))
         }
     }
-}
-
-/// "name" -> "name 2", "name 3", … (first free folder name).
-fn free_dir(p: &Path) -> PathBuf {
-    let base = p.to_string_lossy().into_owned();
-    (2..).map(|n| PathBuf::from(format!("{base} {n}"))).find(|c| !c.exists()).unwrap()
 }

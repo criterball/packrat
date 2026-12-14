@@ -6,7 +6,7 @@ use crate::safe::Sink;
 use crate::walk::{Item, ProgressReader};
 use crate::{io_err, CreateOptions, Entry, Error, Format, Observer, Result};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -38,14 +38,12 @@ fn wrap<R: Read + 'static>(r: R, f: Format) -> Result<Box<dyn Read>> {
 
 /// The decompressed contents of `path` (format `f`).
 pub(crate) fn decoder(path: &Path, f: Format) -> Result<Box<dyn Read>> {
-    let file = File::open(path).map_err(io_err(path.display().to_string()))?;
-    wrap(BufReader::new(file), f)
+    wrap(crate::volumes::open(path)?, f)
 }
 
 /// Like `decoder`, with the compressed position counted in `count`.
 pub(crate) fn counted_decoder(path: &Path, f: Format, count: Arc<AtomicU64>) -> Result<Box<dyn Read>> {
-    let file = File::open(path).map_err(io_err(path.display().to_string()))?;
-    wrap(Counting { inner: BufReader::new(file), count }, f)
+    wrap(Counting { inner: crate::volumes::open(path)?, count }, f)
 }
 
 /// A compressing writer that must be finished explicitly.
@@ -108,16 +106,15 @@ impl Encoder {
 }
 
 fn inner_name(path: &Path, f: Format) -> String {
-    let n = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    f.stem(&n)
+    f.stem(&crate::volumes::logical_name(path))
 }
 
 pub(crate) fn list(path: &Path, f: Format) -> Result<Vec<Entry>> {
-    let packed = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let packed = crate::volumes::total_size(path);
     // gzip keeps the size (mod 4 GiB) in its last 4 bytes; the others need a full read.
     let size = if f == Format::Gz && packed >= 18 {
         let mut b = [0u8; 4];
-        let mut file = File::open(path).map_err(io_err(path.display().to_string()))?;
+        let mut file = crate::volumes::open(path)?;
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::End(-4)).map_err(io_err("gzip"))?;
         file.read_exact(&mut b).map_err(io_err("gzip"))?;
@@ -131,7 +128,7 @@ pub(crate) fn list(path: &Path, f: Format) -> Result<Vec<Entry>> {
 
 pub(crate) fn extract(path: &Path, f: Format, sink: &mut Sink, obs: &mut dyn Observer) -> Result<()> {
     let count = Arc::new(AtomicU64::new(0));
-    sink.total = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    sink.total = crate::volumes::total_size(path);
     sink.position = Some(count.clone());
     let mut r = counted_decoder(path, f, count)?;
     let e = list(path, f)?.remove(0);

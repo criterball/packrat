@@ -56,5 +56,10 @@
     <string>public.tar-bzip2-archive</string><string>org.tukaani.xz-archive</string><string>org.tukaani.tar-xz-archive</string>
     <string>public.zstd-archive</string><string>com.rarlab.rar-archive</string><string>public.archive</string>
   </array>
+</dict><dict>
+  <key>CFBundleTypeName</key><string>Split archive piece</string>
+  <key>CFBundleTypeRole</key><string>Viewer</string>
+  <key>LSHandlerRank</key><string>Alternate</string>
+  <key>CFBundleTypeExtensions</key><array><string>001</string></array>
 </dict></array>
 </dict></plist>

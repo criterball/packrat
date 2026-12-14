@@ -46,6 +46,12 @@ enum Settings {
         set { d.set(newValue, forKey: "skipMacFiles"); changed() }
     }
     /// Put tags, comments, resource forks… from "._" / "__MACOSX" entries back onto files.
+    /// "Extract to name/": no extra folder around an archive's single folder or file.
+    static var smartExtract: Bool {
+        get { d.object(forKey: "smartExtract") as? Bool ?? true }
+        set { d.set(newValue, forKey: "smartExtract"); changed() }
+    }
+
     static var restoreMacExtras: Bool {
         get { d.object(forKey: "restoreMacExtras") as? Bool ?? true }
         set { d.set(newValue, forKey: "restoreMacExtras"); changed() }

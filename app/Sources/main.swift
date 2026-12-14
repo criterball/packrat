@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ sender: NSApplication, open urls: [URL]) {
         gotWork = true
         // Open With / Dock icon: archives open in the browser (like 7-Zip); other files are compressed
-        urls.filter(isArchive).forEach(browse)
+        archivesIn(urls).forEach(browse)
         let others = urls.filter { !isArchive($0) }
         if !others.isEmpty { addDialog(others) }
     }
@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Dropped on the main window: archives are extracted (next to themselves), anything else is
     /// offered for compressing.
     func handle(files urls: [URL]) {
-        let archives = urls.filter(isArchive)
+        let archives = archivesIn(urls)
         let others = urls.filter { !isArchive($0) }
         for a in archives { enqueue(.extract(a, dest: .toFolder)) }
         if !others.isEmpty { addDialog(others) }
@@ -169,8 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func perform(_ action: Action, _ files: [URL]) {
         switch action {
-        case .extractHere: files.filter(isArchive).forEach { enqueue(.extract($0, dest: .here)) }
-        case .extractToFolder, .open: files.filter(isArchive).forEach { enqueue(.extract($0, dest: .toFolder)) }
+        case .extractHere: archivesIn(files).forEach { enqueue(.extract($0, dest: .here)) }
+        case .extractToFolder, .open: archivesIn(files).forEach { enqueue(.extract($0, dest: .toFolder)) }
         case .extractChoose:
             let p = NSOpenPanel()
             p.canChooseFiles = false
@@ -181,10 +181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             p.directoryURL = files.first?.deletingLastPathComponent()
             NSApp.activate(ignoringOtherApps: true)
             if p.runModal() == .OK, let d = p.url {
-                files.filter(isArchive).forEach { enqueue(.extract($0, dest: .folder(d))) }
+                archivesIn(files).forEach { enqueue(.extract($0, dest: .folder(d))) }
             }
-        case .test: files.filter(isArchive).forEach { enqueue(.test($0)) }
-        case .openArchive: files.filter(isArchive).forEach(browse)
+        case .test: archivesIn(files).forEach { enqueue(.test($0)) }
+        case .openArchive: archivesIn(files).forEach(browse)
         case .addDialog: addDialog(files)
         case .addZip, .add7z:
             let ext = action == .addZip ? "zip" : "7z"

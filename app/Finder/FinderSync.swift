@@ -16,7 +16,14 @@ class FinderSync: FIFinderSync {
         FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/")]
     }
 
+    /// "name.7z.001" (a piece of a split archive)
+    private func isPiece(_ u: URL) -> Bool {
+        let e = u.pathExtension
+        return e.count >= 3 && e.allSatisfy { $0.isASCII && $0.isNumber } && archiveExts.contains(u.deletingPathExtension().pathExtension.lowercased())
+    }
+
     private func stem(_ u: URL) -> String {
+        if isPiece(u) { return stem(u.deletingPathExtension()) }
         let n = u.lastPathComponent
         if let d = doubleExts.first(where: { n.lowercased().hasSuffix($0) }) { return String(n.dropLast(d.count)) }
         return u.deletingPathExtension().lastPathComponent
@@ -32,7 +39,7 @@ class FinderSync: FIFinderSync {
         guard menuKind == .contextualMenuForItems else { return nil }
         let items = FIFinderSyncController.default().selectedItemURLs() ?? []
         guard !items.isEmpty else { return nil }
-        let archives = items.filter { archiveExts.contains($0.pathExtension.lowercased()) && !$0.hasDirectoryPath }
+        let archives = items.filter { (archiveExts.contains($0.pathExtension.lowercased()) || isPiece($0)) && !$0.hasDirectoryPath }
         let sub = NSMenu(title: "PackRat")
         func add(_ title: String, _ sel: Selector) { sub.addItem(withTitle: title, action: sel, keyEquivalent: "") }
         if !archives.isEmpty {

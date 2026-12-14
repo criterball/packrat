@@ -50,7 +50,7 @@ pub(crate) fn list(path: &Path, f: Format) -> Result<Vec<Entry>> {
 
 pub(crate) fn extract(path: &Path, f: Format, sink: &mut Sink, obs: &mut dyn Observer) -> Result<()> {
     let count = Arc::new(AtomicU64::new(0));
-    sink.total = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    sink.total = crate::volumes::total_size(path);
     sink.position = Some(count.clone());
     let mut a = tar::Archive::new(counted_decoder(path, f, count)?);
     for e in a.entries().map_err(|e| terr(e, "tar"))? {

@@ -162,6 +162,19 @@ enum Dialogs {
         a.runModal()
     }
 
+    /// A yes/no question; true = the first button.
+    static func confirm(_ title: String, _ text: String, ok: String) -> Bool {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.addButton(withTitle: ok)
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        a.layout()
+        Themer.applyColors(a.window)
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
     static func error(_ title: String, _ text: String) {
         let a = NSAlert()
         a.alertStyle = .warning
@@ -176,7 +189,7 @@ enum Dialogs {
 
 // MARK: "Add to archive"
 
-final class AddWindow: ThemedWindow, NSWindowDelegate {
+final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSComboBoxDelegate {
     private let inputs: [URL]
     private let name = NSTextField()
     private let format = NSPopUpButton()
@@ -186,7 +199,13 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
     private let encryptNames = NSButton(checkboxWithTitle: "Encrypt file names", target: nil, action: nil)
     private let keepMac = NSButton(checkboxWithTitle: "Include Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
     private let note = label("", size: 12.5, color: .secondaryLabelColor, wrap: 300)
+    private let split = NSComboBox()
+    private let existing = label("", size: 12.5, color: .systemOrange, wrap: 300)
+    private let ok = NSButton(title: "Create", target: nil, action: nil)
     private var result: AddSettings?
+    private var existingRow: NSGridRow?
+
+    static let splits = ["No", "10M", "100M", "650M \u{2014} CD", "700M", "1G", "4092M \u{2014} FAT32 USB stick", "4480M \u{2014} DVD"]
 
     static let formats: [(String, String)] = [("zip", "ZIP — opens everywhere"), ("7z", "7z — smallest"), ("tar.gz", "tar.gz"),
                                               ("tar.xz", "tar.xz"), ("tar.bz2", "tar.bz2"), ("tar.zst", "tar.zst — fastest"), ("tar", "tar (no compression)")]
@@ -194,7 +213,7 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
 
     init(inputs: [URL], suggested: String) {
         self.inputs = inputs
-        super.init(window: NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 330), styleMask: [.titled], backing: .buffered, defer: false))
+        super.init(window: NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled], backing: .buffered, defer: false))
         window.title = "Add to Archive"
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -206,6 +225,13 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
         keepMac.state = Settings.skipMacFiles ? .off : .on
         format.target = self
         format.action = #selector(formatChanged)
+        split.addItems(withObjectValues: AddWindow.splits)
+        split.stringValue = "No"
+        split.numberOfVisibleItems = AddWindow.splits.count
+        split.completes = false
+        split.delegate = self
+        split.toolTip = "Piece size, e.g. 100M or 2G (M = MiB, G = GiB)"
+        name.delegate = self
         pw1.placeholderString = "Password (optional)"
         pw2.placeholderString = "Repeat password"
         let browse = NSButton(title: "Choose…", target: self, action: #selector(choose))
@@ -213,8 +239,10 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
         let what = inputs.count == 1 ? "\u{201C}\(inputs[0].lastPathComponent)\u{201D}" : "\(inputs.count) items"
         let grid = NSGridView(views: [
             [label("Archive:"), nameRow],
+            [NSGridCell.emptyContentView, existing],
             [label("Format:"), format],
             [label("Compression:"), level],
+            [label("Split into pieces:"), split],
             [label("Password:"), pw1],
             [NSGridCell.emptyContentView, pw2],
             [NSGridCell.emptyContentView, encryptNames],
@@ -222,12 +250,15 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
             [NSGridCell.emptyContentView, note],
         ])
         grid.column(at: 0).xPlacement = .trailing
+        existingRow = grid.row(at: 1)
         grid.rowSpacing = 9
         grid.columnSpacing = 10
         name.widthAnchor.constraint(equalToConstant: 300).isActive = true
         pw1.widthAnchor.constraint(equalToConstant: 220).isActive = true
         pw2.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        let ok = NSButton(title: "Create", target: self, action: #selector(okPressed))
+        split.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        ok.target = self
+        ok.action = #selector(okPressed)
         ok.keyEquivalent = "\r"
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
         cancel.keyEquivalent = "\u{1b}"
@@ -262,6 +293,36 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
         if !canEncrypt { pw1.stringValue = ""; pw2.stringValue = "" }
         if ext != "7z" { encryptNames.state = .off }
         note.stringValue = canEncrypt ? "Passwords use AES-256." : "This format has no password protection (use ZIP or 7z)."
+        refresh()
+    }
+
+    func controlTextDidChange(_ n: Notification) { refresh() }
+    func comboBoxSelectionDidChange(_ n: Notification) { DispatchQueue.main.async { self.refresh() } }
+
+    private func targetURL() -> URL {
+        var target = name.stringValue.trimmingCharacters(in: .whitespaces)
+        if !target.hasPrefix("/") {
+            target = (inputs.first?.deletingLastPathComponent() ?? URL(fileURLWithPath: NSHomeDirectory())).appendingPathComponent(target).path
+        }
+        return URL(fileURLWithPath: target)
+    }
+
+    /// "100M — …" -> "100M"; "No"/"" -> nil.
+    private var splitSize: String? {
+        let v = split.stringValue.components(separatedBy: " ").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        return v.isEmpty || v.lowercased() == "no" ? nil : v
+    }
+
+    /// An existing archive gets the files added (as in 7-Zip); say so before it happens.
+    private func refresh() {
+        let u = targetURL()
+        let exists = FileManager.default.fileExists(atPath: u.path)
+        existingRow?.isHidden = !exists
+        existing.stringValue = exists ? "\u{201C}\(u.lastPathComponent)\u{201D} already exists: the files will be added to it (items with the same name are replaced)." : ""
+        ok.title = exists ? "Add" : "Create"
+        split.isEnabled = !exists
+        if exists { split.stringValue = "No" }
+        Themer.apply(window, resize: false)
     }
 
     @objc private func choose() {
@@ -278,11 +339,17 @@ final class AddWindow: ThemedWindow, NSWindowDelegate {
             Dialogs.error("The passwords do not match", "Type the same password in both fields.")
             return
         }
-        var target = name.stringValue
-        if !target.hasPrefix("/") {
-            target = (inputs.first?.deletingLastPathComponent() ?? URL(fileURLWithPath: NSHomeDirectory())).appendingPathComponent(target).path
+        let target = targetURL()
+        if let v = splitSize, v.range(of: #"^[0-9]+(\.[0-9]+)?[kKmMgG]?$"#, options: .regularExpression) == nil {
+            Dialogs.error("Piece size not understood", "Type a size like 100M or 2G (M = megabytes, G = gigabytes), or choose No.")
+            return
         }
-        var s = AddSettings(archive: freeURL(URL(fileURLWithPath: target)))
+        if splitSize != nil && FileManager.default.fileExists(atPath: target.path + ".001") {
+            Dialogs.error("Pieces with this name exist", "\u{201C}\(target.lastPathComponent).001\u{201D} is already there. Choose another name.")
+            return
+        }
+        var s = AddSettings(archive: target)
+        s.volume = FileManager.default.fileExists(atPath: target.path) ? nil : splitSize
         s.format = ext
         s.level = AddWindow.levels[level.indexOfSelectedItem].0
         s.password = pw1.stringValue.isEmpty ? nil : pw1.stringValue

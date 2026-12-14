@@ -27,9 +27,10 @@ final class SettingsWindow: ThemedWindow {
     private let format = NSPopUpButton()
     private let skipMac = NSButton(checkboxWithTitle: "When compressing: leave out Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
     private let extras = NSButton(checkboxWithTitle: "When extracting: put back Mac extras\n(tags, comments, resource forks)", target: nil, action: nil)
+    private let smart = NSButton(checkboxWithTitle: "Extract to \u{201C}name/\u{201D}: no double folders\n(an archive with one folder or file inside)", target: nil, action: nil)
 
     init() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 260), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: w)
         w.title = "PackRat Settings"
         w.isReleasedWhenClosed = false
@@ -40,7 +41,7 @@ final class SettingsWindow: ThemedWindow {
             c.target = self
             c.action = #selector(changed)
         }
-        for c in [skipMac, extras] {
+        for c in [skipMac, extras, smart] {
             c.target = self
             c.action = #selector(changed)
         }
@@ -50,6 +51,7 @@ final class SettingsWindow: ThemedWindow {
             [label("New archives:"), format],
             [NSGridCell.emptyContentView, skipMac],
             [NSGridCell.emptyContentView, extras],
+            [NSGridCell.emptyContentView, smart],
             [NSGridCell.emptyContentView, label("Changes apply straight away.", size: 12.5, color: .secondaryLabelColor, wrap: 380)],
         ])
         grid.column(at: 0).xPlacement = .trailing
@@ -69,6 +71,7 @@ final class SettingsWindow: ThemedWindow {
         format.selectItem(at: AddWindow.formats.firstIndex { $0.0 == Settings.defaultFormat } ?? 0)
         skipMac.state = Settings.skipMacFiles ? .on : .off
         extras.state = Settings.restoreMacExtras ? .on : .off
+        smart.state = Settings.smartExtract ? .on : .off
     }
 
     @objc private func changed() {
@@ -77,6 +80,7 @@ final class SettingsWindow: ThemedWindow {
         Settings.defaultFormat = AddWindow.formats[max(0, format.indexOfSelectedItem)].0
         Settings.skipMacFiles = skipMac.state == .on
         Settings.restoreMacExtras = extras.state == .on
+        Settings.smartExtract = smart.state == .on
     }
 
     func show() {
@@ -96,9 +100,9 @@ Right-click files or folders in Finder and choose PackRat:
 • Open Archive — look inside: go into folders, open a file, extract only what you select.
 • Extract Files… — choose a folder to extract into.
 • Extract Here — into the folder the archive is in.
-• Extract to "name/" — into a new folder named after the archive.
+• Extract to "name/" — into a new folder named after the archive. If the archive holds just one folder or one file, you get that folder or file directly, without a second folder around it (no "Photos/Photos/"). Can be switched off in Settings.
 • Test Archive — checks that everything in it can be unpacked (nothing is written).
-• Add to Archive… — choose name, format, compression and password.
+• Add to Archive… — choose name, format, compression, password and split size. If the archive already exists, the files are added to it (items with the same name are replaced).
 • Add to "name.7z" / "name.zip" — straight away, with your default settings.
 If the menu is missing: open PackRat and click "Turn on" (or "Use this copy") next to "Finder right-click menu", or switch on "PackRat Finder Menu" in System Settings › General › Login Items & Extensions › Finder. If it still does not appear, relaunch Finder (hold Option, right-click Finder in the Dock › Relaunch).
 
@@ -114,8 +118,14 @@ PASSWORDS
 ZIP and 7z can be protected with AES-256. For 7z, "Encrypt file names" also hides the names.
 A forgotten password cannot be recovered — by anyone.
 
+SPLIT ARCHIVES
+Add to Archive… › "Split into pieces" cuts a new archive into pieces of the size you choose (for example 4092M for FAT32 USB sticks, or to email a big archive): Photos.7z.001, Photos.7z.002, … Keep all pieces in one folder. To open or extract, use any piece. Other archivers (7-Zip, Keka) read these pieces too.
+
+ADDING TO AN ARCHIVE
+Open the archive (Open Archive) and click "Add…" or drag files onto its window: they go into the folder you are looking at. Items with the same name are replaced; everything else stays. Works for ZIP, 7z and tar kinds (not RAR, not single .gz/.xz files, not split archives). ZIP keeps the other items as they are; 7z and tar are rebuilt, using a temporary folder next to the archive. The old archive is only replaced when everything worked.
+
 SAFETY
-PackRat never writes outside the folder you extract to, even if an archive tries (names with "../" or absolute paths are skipped and reported). Half-written files never appear: cancelled or failed work leaves nothing behind. An existing archive is never overwritten: a new name is chosen.
+PackRat never writes outside the folder you extract to, even if an archive tries (names with "../" or absolute paths are skipped and reported). Half-written files never appear: cancelled or failed work leaves nothing behind. The one-click "Add to" items never change an existing archive: a new name is chosen.
 
 MAC FILES
 When compressing, Mac bookkeeping files (.DS_Store, ._ files) are left out, so archives stay clean on Windows. When extracting archives made on a Mac, their tags, comments and resource forks are put back onto the files. Both can be changed in Settings.

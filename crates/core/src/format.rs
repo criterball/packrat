@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Archive formats and how to recognise them (by content first, then by name).
 
-use crate::{io_err, Error, Result};
+use crate::{Error, Result};
 use std::io::Read;
 use std::path::Path;
 
@@ -116,7 +116,7 @@ impl Format {
 
 pub(crate) fn detect(path: &Path) -> Result<Format> {
     let mut head = [0u8; 512];
-    let mut f = std::fs::File::open(path).map_err(io_err(path.display().to_string()))?;
+    let mut f = crate::volumes::open(path)?;
     let mut n = 0;
     while n < head.len() {
         match f.read(&mut head[n..]) {
@@ -126,7 +126,7 @@ pub(crate) fn detect(path: &Path) -> Result<Format> {
         }
     }
     let h = &head[..n];
-    let name = path.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let name = crate::volumes::logical_name(path).to_ascii_lowercase();
     let tar_named = |exts: &[&str]| exts.iter().any(|e| name.ends_with(e));
     Ok(if h.starts_with(b"PK\x03\x04") || h.starts_with(b"PK\x05\x06") || h.starts_with(b"PK\x07\x08") {
         Format::Zip
