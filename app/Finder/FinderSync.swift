@@ -6,7 +6,8 @@
 import Cocoa
 import FinderSync
 
-private let archiveExts: Set<String> = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar"]
+private let archiveExts: Set<String> = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar",
+                                         "cbz", "cbr", "cb7", "cbt", "jar", "apk", "ipa", "xpi", "epub"]
 private let doubleExts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
 
 @objc(FinderSync)

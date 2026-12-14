@@ -69,9 +69,9 @@ impl Format {
     /// Format by name ("zip", "7z", "tar.gz", "tgz", …), for the command line and the app.
     pub fn parse(s: &str) -> Option<Format> {
         Some(match s.to_ascii_lowercase().trim_start_matches('.') {
-            "zip" => Format::Zip,
-            "7z" => Format::SevenZ,
-            "tar" => Format::Tar,
+            "zip" | "cbz" => Format::Zip,
+            "7z" | "cb7" => Format::SevenZ,
+            "tar" | "cbt" => Format::Tar,
             "tar.gz" | "tgz" | "targz" => Format::TarGz,
             "tar.bz2" | "tbz" | "tbz2" | "tarbz2" => Format::TarBz2,
             "tar.xz" | "txz" | "tarxz" => Format::TarXz,
@@ -93,14 +93,14 @@ impl Format {
             Format::TarBz2 => &[".tar.bz2", ".tbz2", ".tbz"],
             Format::TarXz => &[".tar.xz", ".txz"],
             Format::TarZst => &[".tar.zst", ".tzst"],
-            Format::Tar => &[".tar"],
-            Format::Zip => &[".zip"],
-            Format::SevenZ => &[".7z"],
+            Format::Tar => &[".tar", ".cbt"],
+            Format::Zip => &[".zip", ".cbz", ".jar", ".apk", ".ipa", ".xpi", ".epub"],
+            Format::SevenZ => &[".7z", ".cb7"],
             Format::Gz => &[".gz"],
             Format::Bz2 => &[".bz2"],
             Format::Xz => &[".xz"],
             Format::Zst => &[".zst"],
-            Format::Rar => &[".rar"],
+            Format::Rar => &[".rar", ".cbr"],
         };
         for e in exts {
             if lower.ends_with(e) && lower.len() > e.len() {
@@ -160,7 +160,7 @@ pub(crate) fn detect(path: &Path) -> Result<Format> {
         }
     } else if n >= 262 && &h[257..262] == b"ustar" {
         Format::Tar
-    } else if name.ends_with(".tar") && n >= 512 {
+    } else if (name.ends_with(".tar") || name.ends_with(".cbt")) && n >= 512 {
         Format::Tar // old (v7) tar without the "ustar" mark
     } else {
         return Err(Error::Format(format!("{} is not an archive PackRat knows", path.display())));

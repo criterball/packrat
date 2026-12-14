@@ -688,3 +688,26 @@ fn more_compression_methods_inside_zip_and_7z() {
     let want: Vec<u8> = (0..3000).flat_map(|i| format!("line {i:05} of a Deflate64 test file\n").into_bytes()).collect();
     assert_eq!(fs::read(out.join("deflate64.txt")).unwrap(), want);
 }
+
+#[test]
+fn archives_under_other_names() {
+    let d = scratch("aliases");
+    let src = make_tree(&d.join("in"));
+    let x = ExtractOptions { overwrite: Overwrite::Replace, ..Default::default() };
+    for (ext, f) in [("cbz", Format::Zip), ("jar", Format::Zip), ("epub", Format::Zip), ("apk", Format::Zip), ("cb7", Format::SevenZ), ("cbt", Format::Tar)] {
+        let a = d.join(format!("My Comic.{ext}"));
+        packrat_core::create(&a, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        assert_eq!(packrat_core::detect(&a).unwrap(), f, "{ext}");
+        assert_eq!(packrat_core::stem(&a).unwrap(), "My Comic", "{ext}");
+        let (_, at) = packrat_core::extract_to_folder(&a, false, &x, &mut Quiet).unwrap();
+        assert!(at.join("Sample Folder/hello.txt").is_file(), "{ext}");
+        assert_eq!(Format::parse("cb7"), Some(Format::SevenZ));
+    }
+    // .cbr = RAR
+    let rar = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/rar");
+    let first = fs::read_dir(&rar).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "rar")).unwrap();
+    let cbr = d.join("x.cbr");
+    fs::copy(&first, &cbr).unwrap();
+    assert_eq!(packrat_core::detect(&cbr).unwrap(), Format::Rar);
+    assert_eq!(packrat_core::stem(&cbr).unwrap(), "x");
+}

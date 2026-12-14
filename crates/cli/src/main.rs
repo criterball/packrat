@@ -315,7 +315,7 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 Some(f) => Format::parse(f).ok_or_else(|| Error::Unsupported(format!("format {f}")))?,
                 None => {
                     let n = archive.to_string_lossy().to_ascii_lowercase();
-                    [".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar", ".7z", ".zip", ".gz", ".bz2", ".xz", ".zst"]
+                    [".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar", ".7z", ".zip", ".cbz", ".cb7", ".cbt", ".gz", ".bz2", ".xz", ".zst"]
                         .iter()
                         .find(|e| n.ends_with(*e))
                         .and_then(|e| Format::parse(e))

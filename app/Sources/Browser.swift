@@ -244,7 +244,8 @@ final class BrowserWindow: ThemedWindow, NSTableViewDataSource, NSTableViewDeleg
         if isPiece(archive) { return false }
         let n = archive.lastPathComponent.lowercased()
         if [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst"].contains(where: { n.hasSuffix($0) }) { return true }
-        return ["zip", "7z", "tar"].contains(archive.pathExtension.lowercased())
+        // comic book archives too; apps and packages (.jar, .apk, .ipa, …) are left alone: changing them breaks their signatures
+        return ["zip", "7z", "tar", "cbz", "cb7", "cbt"].contains(archive.pathExtension.lowercased())
     }
 
     @objc private func addPressed() {

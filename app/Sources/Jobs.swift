@@ -95,7 +95,9 @@ func freeURL(_ u: URL) -> URL {
     return u
 }
 
-let archiveExtensions = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar"]
+let archiveExtensions = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar",
+                         // the same formats under other names: comic books, Java/Android/iOS apps, add-ons, e-books
+                         "cbz", "cbr", "cb7", "cbt", "jar", "apk", "ipa", "xpi", "epub"]
 
 /// A piece of a split archive: "name.7z.001", "name.zip.002", …
 func isPiece(_ u: URL) -> Bool {
