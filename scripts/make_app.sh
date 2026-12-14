@@ -59,6 +59,11 @@ if [ "${1:-}" = "--install" ]; then
   pkill -f PackRatFinder.appex || true   # Finder restarts the menu extension from the new place
   echo "installed: /Applications/PackRat.app (links, Open With and the Finder menu use it)"
 fi
+# A copy in build/ must not appear under "Open With" next to the installed one (it gets registered as
+# soon as Finder sees it): unregister it, unless --register asks for exactly that.
+if [ "${1:-}" != "--register" ]; then
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" 2>/dev/null || true
+fi
 # --register: make this build (in build/) the one macOS uses (packrat:// links, Open With, Finder menu)
 if [ "${1:-}" = "--register" ]; then
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"

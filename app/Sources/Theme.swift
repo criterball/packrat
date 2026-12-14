@@ -117,7 +117,10 @@ enum Themer {
                 v.layoutSubtreeIfNeeded()
                 let fit = v.fittingSize
                 let cur = w.contentRect(forFrameRect: w.frame).size
-                w.setContentSize(NSSize(width: max(cur.width, fit.width), height: max(fit.height, 10)))
+                // grow for bigger text, but never wider than is sensible (or than the screen)
+                let screenW = (w.screen ?? NSScreen.main)?.visibleFrame.width ?? 1200
+                let maxW = min(screenW - 80, 640 * Settings.textSize.scale)
+                w.setContentSize(NSSize(width: min(max(cur.width, fit.width), max(cur.width, maxW)), height: max(fit.height, 10)))
             }
         }
     }

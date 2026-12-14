@@ -77,9 +77,12 @@ cp "$APP/Contents/Resources/AppIcon.icns" "$MNT/.VolumeIcon.icns"
 SetFile -a C "$MNT"
 rm -rf "$MNT/.fseventsd" "$MNT/.Trashes"
 echo "layout: $(ls -A "$MNT" | tr '\n' ' ')"
+# not an "Open With" entry once the image is gone
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$MNT/PackRat.app" 2>/dev/null || true
 sync
 hdiutil detach "$MNT" >/dev/null || hdiutil detach -force "$MNT" >/dev/null
 rm -f "$OUT"
 hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$OUT" >/dev/null
 rm -f "$RW"; rm -rf "$ST"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" 2>/dev/null || true
 hdiutil verify "$OUT" >/dev/null && echo "built: $OUT ($(du -h "$OUT" | cut -f1))"

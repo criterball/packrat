@@ -8,6 +8,12 @@ func label(_ s: String, size: CGFloat = 13, bold: Bool = false, color: NSColor =
     if let w = wrap {
         l.preferredMaxLayoutWidth = w
         l.widthAnchor.constraint(lessThanOrEqualToConstant: w).isActive = true
+    } else {
+        // A long name (a file being compressed, a long archive name) is shortened in the middle
+        // ("Holiday…Photos.zip") instead of widening the window past the screen: below the
+        // window's own size priority (500), so the window wins.
+        l.lineBreakMode = .byTruncatingMiddle
+        l.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(490), for: .horizontal)
     }
     l.font = bold ? .boldSystemFont(ofSize: size) : .systemFont(ofSize: size)
     l.textColor = color
