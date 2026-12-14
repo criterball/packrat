@@ -48,7 +48,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if p.runModal() == .OK { perform(.extractToFolder, p.urls) }
     }
 
+    // MARK: Services (right-click › Services / Quick Actions, like Keka's entries)
+
+    private func serviceFiles(_ pb: NSPasteboard) -> [URL] {
+        pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    @objc func extractService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        gotWork = true
+        perform(.extractToFolder, serviceFiles(pb))
+    }
+
+    @objc func compressService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        gotWork = true
+        let files = serviceFiles(pb)
+        if !files.isEmpty { addDialog(files) }
+    }
+
     func applicationWillFinishLaunching(_ n: Notification) {
+        NSApp.servicesProvider = self
         MenuBar.build(target: self)
         // files opened from the archive browser are extracted to PackRat-open-… folders: tidy old ones
         let tmp = FileManager.default.temporaryDirectory
@@ -270,38 +288,54 @@ final class MainWindow: ThemedWindow {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Is the Finder menu switched on? (pluginkit lists it with "+" when enabled)
-    static func finderMenuOn() -> Bool? {
+    enum FinderMenu { case notRegistered, otherCopy(String), off, on }
+
+    static var ownExtension: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns/PackRatFinder.appex") }
+
+    /// The Finder menu's state, from pluginkit ("+" = enabled, and the path of the registered copy).
+    static func finderMenu() -> FinderMenu {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
-        p.arguments = ["-m", "-i", finderExtensionID]
+        p.arguments = ["-m", "-v", "-i", finderExtensionID]
         let out = Pipe()
         p.standardOutput = out
-        guard (try? p.run()) != nil else { return nil }
+        guard (try? p.run()) != nil else { return .notRegistered }
         p.waitUntilExit()
         let s = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        if s.isEmpty { return nil }
-        return s.hasPrefix("+")
+        guard let line = s.split(separator: "\n").first(where: { $0.contains(finderExtensionID) }) else { return .notRegistered }
+        let path = line.split(separator: "\t").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        if !path.isEmpty && URL(fileURLWithPath: path).standardizedFileURL.path != ownExtension.standardizedFileURL.path {
+            return .otherCopy(path)
+        }
+        return line.hasPrefix("+") ? .on : .off
     }
 
     private func refreshFinder() {
-        switch MainWindow.finderMenuOn() {
-        case .some(true):
+        switch MainWindow.finderMenu() {
+        case .on:
             finderStatus.stringValue = "Finder right-click menu: on"
             finderButton.title = "Turn off"
-        case .some(false):
+        case .off:
             finderStatus.stringValue = "Finder right-click menu: off"
             finderButton.title = "Turn on"
-        case .none:
-            finderStatus.stringValue = "Finder right-click menu: not registered yet"
+        case .notRegistered:
+            finderStatus.stringValue = "Finder right-click menu: not switched on yet"
             finderButton.title = "Turn on"
+        case .otherCopy:
+            finderStatus.stringValue = "Finder right-click menu: comes from another copy of PackRat"
+            finderButton.title = "Use this copy"
         }
+        Themer.apply(window, resize: false)
     }
 
     @objc private func toggleFinder() {
-        let ext = Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns/PackRatFinder.appex")
-        let on = MainWindow.finderMenuOn() == true
-        let cmds: [[String]] = on ? [["-e", "ignore", "-i", finderExtensionID]] : [["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
+        let ext = MainWindow.ownExtension
+        var cmds: [[String]]
+        switch MainWindow.finderMenu() {
+        case .on: cmds = [["-e", "ignore", "-i", finderExtensionID]]
+        case .otherCopy(let other): cmds = [["-r", other], ["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
+        default: cmds = [["-a", ext.path], ["-e", "use", "-i", finderExtensionID]]
+        }
         for c in cmds {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
@@ -309,6 +343,7 @@ final class MainWindow: ThemedWindow {
             try? p.run()
             p.waitUntilExit()
         }
+        // Finder starts the menu extension the next time you right-click
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.refreshFinder() }
     }
 
