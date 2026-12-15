@@ -3,10 +3,11 @@ name = "packrat-unrar"
 description = "PackRat's separate RAR extraction helper (unRAR source; extract only)"
 version.workspace = true
 edition.workspace = true
-# The Rust code in this crate is ours (GPL-3.0-or-later); the program as a whole includes the
-# unRAR source code by Alexander Roshal under the unRAR licence (see UNRAR-LICENSE.txt), which
-# allows extracting only. This helper is a separate program; PackRat never links it.
-license = "GPL-3.0-or-later AND LicenseRef-unRAR"
+# The Rust code in this crate is ours under MIT (not GPL, so it may be combined with unRAR); the
+# program as a whole includes the unRAR source code by Alexander Roshal under the unRAR licence
+# (see UNRAR-LICENSE.txt), which allows extracting only. This helper is a separate program;
+# PackRat (GPL-3.0-or-later) never links it, it only runs it.
+license = "MIT AND LicenseRef-unRAR"
 publish.workspace = true
 
 [[bin]]

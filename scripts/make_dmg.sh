@@ -50,7 +50,7 @@ Drag PackRat from Applications to the Bin.
 
 LICENCES
 PackRat: GNU GPL version 3 or later (Licences folder). RAR extraction uses the unRAR source code
-by Alexander Roshal in a separate helper program, under the unRAR licence (Licences folder).
+by Alexander Roshal in a separate helper program (its own code MIT), under the unRAR licence (Licences folder).
 TXT
 # read/write image first, to lay out the window
 SIZE_MB=$(( $(du -sm "$ST" | cut -f1) + 20 ))

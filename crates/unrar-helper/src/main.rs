@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
+// This helper's own code is MIT (not GPL) so it can be combined with the unRAR source, whose licence is not
+// GPL-compatible. PackRat itself (GPL-3.0-or-later) never links it: it runs it as a separate program.
 //! packrat-unrar — PackRat's separate RAR helper. EXTRACTS ONLY (RAR archives are never created).
 //! This program includes the unRAR source code by Alexander Roshal (unRAR licence, see
 //! UNRAR-LICENSE.txt): "UnRAR source code may be used in any software to handle RAR archives

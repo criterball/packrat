@@ -4,7 +4,11 @@ to extract or compress them. Written in Rust (engine) and Swift (Finder menu and
 
 **EXPERIMENTAL — early development. Use at your own risk; keep backups.**
 
-Licence: GNU GPL v3 or later. RAR archives can be extracted but never created.
+**No warranty** of any kind (see the GPL licence).
+
+Licence: GNU GPL v3 or later. RAR archives can be extracted but never created: RAR extraction uses the unRAR
+source code by Alexander Roshal (unRAR licence, `crates/unrar-helper/UNRAR-LICENSE.txt`) in a separate helper
+program, `packrat-unrar`, whose own code is MIT so that it may be combined with unRAR. PackRat never links it.
 
 ## What it does
 - **Finder right-click menu**, kept short: PackRat ▸ Open Archive, Extract Here, Extract to "name/",
