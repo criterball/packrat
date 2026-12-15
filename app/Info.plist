@@ -70,6 +70,6 @@
   <key>CFBundleTypeName</key><string>Package (ZIP inside)</string>
   <key>CFBundleTypeRole</key><string>Viewer</string>
   <key>LSHandlerRank</key><string>Alternate</string>
-  <key>CFBundleTypeExtensions</key><array><string>jar</string><string>apk</string><string>ipa</string><string>xpi</string><string>epub</string></array>
+  <key>CFBundleTypeExtensions</key><array><string>cpio</string><string>deb</string><string>rpm</string><string>cab</string><string>lzh</string><string>lha</string><string>exe</string><string>dmg</string><string>iso</string><string>cdr</string><string>sparseimage</string><string>pkg</string><string>mpkg</string><string>xar</string><string>jar</string><string>apk</string><string>ipa</string><string>xpi</string><string>epub</string></array>
 </dict></array>
 </dict></plist>

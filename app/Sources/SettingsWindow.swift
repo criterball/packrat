@@ -114,8 +114,9 @@ SERVICES
 Right-click › Services › PackRat (at the bottom of the menu) also offers Extract to Folder, Extract Here, Add to Archive… and Add to .zip. If they are missing: System Settings › Keyboard › Keyboard Shortcuts › Services › Files and Folders, tick them (or log out and in once after installing).
 
 FORMATS
-Opens: ZIP, 7z, RAR, tar, tar.gz, tar.bz2, tar.xz, tar.zst, gz, bz2, xz, zst.
-Creates: ZIP (opens everywhere), 7z (smallest), tar and its compressed kinds.
+Opens and creates: ZIP (opens everywhere), 7z (smallest), tar and its compressed kinds (tar.gz, tar.bz2, tar.xz, tar.zst, tar.lz4, tar.lz, tar.br, tar.lzma), single compressed files (.gz, .bz2, .xz, .zst, .lz4, .lz, .br, .lzma), comic book archives (.cbz, .cb7, .cbt).
+Opens only: RAR and .cbr; .Z and tar.Z; Java/Android/iOS packages, add-ons and e-books (.jar, .apk, .ipa, .xpi, .epub); Linux packages and archives (.deb, .rpm, .cpio, .a); Windows cabinets (.cab) and self-extracting programs (.exe with a 7z, ZIP or RAR inside); LHA/LZH; Mac disk images and CD/DVD images (.dmg, .iso, .cdr — read with macOS's own disk image tool, never shown in Finder), installer packages (.pkg — see what an installer contains before running it) and xar.
+Inside ZIP and 7z, also the less common methods: Deflate64 (Windows), PPMd, XZ, Zstd, Brotli, LZ4 and the old PKZIP methods.
 RAR archives are extracted only — never created (the RAR licence allows extracting only).
 
 PASSWORDS

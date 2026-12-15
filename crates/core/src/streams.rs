@@ -25,7 +25,7 @@ impl<R: Read> Read for Counting<R> {
     }
 }
 
-fn wrap<R: Read + 'static>(r: R, f: Format) -> Result<Box<dyn Read>> {
+pub(crate) fn wrap<R: Read + 'static>(r: R, f: Format) -> Result<Box<dyn Read>> {
     Ok(match f {
         Format::Gz | Format::TarGz => Box::new(flate2::read::MultiGzDecoder::new(r)),
         Format::Bz2 | Format::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),

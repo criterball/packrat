@@ -790,3 +790,217 @@ fn more_single_file_compressions() {
         Err(Error::Unsupported(_))
     ));
 }
+
+/// Run a tool in a folder; panics with its output when it fails.
+fn tool(dir: &Path, cmd: &str, args: &[&str], stdin: Option<&[u8]>) {
+    let mut c = Command::new(cmd);
+    c.args(args).current_dir(dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut ch = c.spawn().unwrap();
+    if let Some(i) = stdin {
+        std::io::Write::write_all(ch.stdin.as_mut().unwrap(), i).unwrap();
+    }
+    drop(ch.stdin.take());
+    let o = ch.wait_with_output().unwrap();
+    assert!(o.status.success(), "{cmd} {args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}
+
+fn extract_fresh(a: &Path, out: &Path, pw: Option<&str>) -> packrat_core::Summary {
+    let _ = fs::remove_dir_all(out);
+    let x = ExtractOptions { overwrite: Overwrite::Replace, password: pw.map(str::to_string), ..Default::default() };
+    packrat_core::extract(a, out, &x, &mut Quiet).unwrap_or_else(|e| panic!("{}: {e}", a.display()))
+}
+
+#[test]
+fn unix_and_windows_containers() {
+    let d = scratch("containers");
+    let src = make_tree(&d.join("in"));
+    let base = src.parent().unwrap();
+    let data = fs::read(src.join("sub/deeper/data.bin")).unwrap();
+    fs::hard_link(src.join("run.sh"), src.join("run-link.sh")).unwrap();
+    // cpio in every flavour macOS's cpio writes, with symlinks and hard links
+    let files = "Sample Folder\nSample Folder/hello.txt\nSample Folder/run.sh\nSample Folder/run-link.sh\nSample Folder/link to hello\nSample Folder/sub\nSample Folder/sub/deeper\nSample Folder/sub/deeper/data.bin\n";
+    for fmt in ["newc", "odc", "bin"] {
+        let a = d.join(format!("t-{fmt}.cpio"));
+        tool(base, "/usr/bin/cpio", &["-o", "-H", fmt, "-O", a.to_str().unwrap()], Some(files.as_bytes()));
+        assert_eq!(packrat_core::detect(&a).unwrap(), Format::Cpio, "{fmt}");
+        let out = d.join(format!("cpio-{fmt}"));
+        extract_fresh(&a, &out, None);
+        assert_eq!(fs::read(out.join("Sample Folder/sub/deeper/data.bin")).unwrap(), data, "{fmt}");
+        assert_eq!(fs::read(out.join("Sample Folder/run-link.sh")).unwrap(), fs::read(src.join("run.sh")).unwrap(), "{fmt}");
+        assert_eq!(fs::read_link(out.join("Sample Folder/link to hello")).unwrap(), Path::new("hello.txt"), "{fmt}");
+        assert_eq!(fs::metadata(out.join("Sample Folder/run.sh")).unwrap().permissions().mode() & 0o111, 0o111, "{fmt}");
+        packrat_core::test(&a, None, &mut Quiet).unwrap();
+    }
+    // ar with BSD long names (macOS's ar), and a Debian package
+    let ar = d.join("lib.a");
+    fs::write(d.join("a-rather-long-member-name.txt"), "long name\n").unwrap();
+    fs::write(d.join("short.o"), "o").unwrap();
+    tool(&d, "/usr/bin/ar", &["rc", "lib.a", "a-rather-long-member-name.txt", "short.o"], None);
+    assert_eq!(packrat_core::detect(&ar).unwrap(), Format::Ar);
+    let names: Vec<String> = packrat_core::list(&ar, None).unwrap().into_iter().map(|e| e.name).collect();
+    assert!(names.contains(&"a-rather-long-member-name.txt".to_string()) && names.contains(&"short.o".to_string()), "{names:?}");
+    let out = d.join("ar-out");
+    extract_fresh(&ar, &out, None);
+    assert_eq!(fs::read(out.join("a-rather-long-member-name.txt")).unwrap(), b"long name\n");
+    // GNU ar long names ("//" table), written by hand
+    let mut g = b"!<arch>\n".to_vec();
+    let table = b"a-gnu-style-very-long-name.txt/\n";
+    g.extend(format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", "//", "", "", "", "", table.len()).as_bytes());
+    g.extend(table);
+    g.extend(format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", "/0", "1700000000", "0", "0", "100644", 5).as_bytes());
+    g.extend(b"gnu!\n\n");
+    let gnu = d.join("gnu.a");
+    fs::write(&gnu, &g).unwrap();
+    let out = d.join("gnu-out");
+    extract_fresh(&gnu, &out, None);
+    assert_eq!(fs::read(out.join("a-gnu-style-very-long-name.txt")).unwrap(), b"gnu!\n");
+    let debdir = d.join("deb");
+    fs::create_dir_all(&debdir).unwrap();
+    fs::write(debdir.join("debian-binary"), "2.0\n").unwrap();
+    tool(base, "/usr/bin/tar", &["-czf", debdir.join("control.tar.gz").to_str().unwrap(), "Sample Folder/hello.txt"], None);
+    tool(base, "/usr/bin/tar", &["-cJf", debdir.join("data.tar.xz").to_str().unwrap(), "Sample Folder"], None);
+    tool(&debdir, "/usr/bin/ar", &["rc", "pkg.deb", "debian-binary", "control.tar.gz", "data.tar.xz"], None);
+    let deb = debdir.join("pkg.deb");
+    let names: Vec<String> = packrat_core::list(&deb, None).unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["debian-binary", "control.tar.gz", "data.tar.xz"]);
+    // RPM: lead, empty signature and header, gzip'd newc cpio (what rpmbuild writes)
+    let newc = fs::read(d.join("t-newc.cpio")).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, &newc).unwrap();
+    let mut rpm = vec![0xED, 0xAB, 0xEE, 0xDB, 3, 0];
+    rpm.resize(96, 0);
+    for _ in 0..2 {
+        rpm.extend([0x8E, 0xAD, 0xE8, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    rpm.extend(gz.finish().unwrap());
+    let rp = d.join("x.rpm");
+    fs::write(&rp, rpm).unwrap();
+    assert_eq!(packrat_core::detect(&rp).unwrap(), Format::Rpm);
+    let out = d.join("rpm-out");
+    extract_fresh(&rp, &out, None);
+    assert_eq!(fs::read(out.join("Sample Folder/sub/deeper/data.bin")).unwrap(), data);
+    // CAB (MSZIP), written with the cab crate's builder
+    let cabp = d.join("x.cab");
+    {
+        let mut b = cab::CabinetBuilder::new();
+        let folder = b.add_folder(cab::CompressionType::MsZip);
+        folder.add_file("hello.txt");
+        folder.add_file("sub\\data.bin");
+        let mut w = b.build(fs::File::create(&cabp).unwrap()).unwrap();
+        while let Some(mut fw) = w.next_file().unwrap() {
+            let body = if fw.file_name() == "hello.txt" { b"hello cab\n".to_vec() } else { data.clone() };
+            std::io::Write::write_all(&mut fw, &body).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    assert_eq!(packrat_core::detect(&cabp).unwrap(), Format::Cab);
+    let out = d.join("cab-out");
+    extract_fresh(&cabp, &out, None);
+    assert_eq!(fs::read(out.join("sub/data.bin")).unwrap(), data);
+    assert_eq!(fs::read(out.join("hello.txt")).unwrap(), b"hello cab\n");
+    // LHA, level-0 header, stored (-lh0-), written by hand
+    let body = b"hello from an LHA archive\n";
+    let crc16 = |b: &[u8]| b.iter().fold(0u16, |mut c, &x| {
+        c ^= x as u16;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xA001 } else { c >> 1 };
+        }
+        c
+    });
+    let name = b"docs\\readme.txt";
+    let mut h = Vec::new();
+    h.extend(b"-lh0-");
+    h.extend((body.len() as u32).to_le_bytes());
+    h.extend((body.len() as u32).to_le_bytes());
+    h.extend(((((2024 - 1980) << 9) | (5 << 5) | 17) << 16 | (12 << 11) as u32).to_le_bytes());
+    h.push(0x20);
+    h.push(0);
+    h.push(name.len() as u8);
+    h.extend(name);
+    h.extend(crc16(body).to_le_bytes());
+    let sum = h.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    let mut lzh = vec![h.len() as u8, sum];
+    lzh.extend(&h);
+    lzh.extend(body);
+    lzh.push(0);
+    let lp = d.join("x.lzh");
+    fs::write(&lp, lzh).unwrap();
+    assert_eq!(packrat_core::detect(&lp).unwrap(), Format::Lzh);
+    let out = d.join("lzh-out");
+    extract_fresh(&lp, &out, None);
+    assert_eq!(fs::read(out.join("docs/readme.txt")).unwrap(), body);
+    // self-extracting programs: a 7z and a ZIP after a (fake) Windows program
+    let stub: Vec<u8> = b"MZ".iter().copied().chain((0..50_000u32).map(|i| (i * 31 % 251) as u8)).collect();
+    for f in [Format::SevenZ, Format::Zip] {
+        let a = d.join(format!("inner.{}", f.extension()));
+        packrat_core::create(&a, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        let exe = d.join(format!("setup-{}.exe", f.extension()));
+        fs::write(&exe, [stub.clone(), fs::read(&a).unwrap()].concat()).unwrap();
+        assert_eq!(packrat_core::detect(&exe).unwrap(), f);
+        let out = d.join(format!("sfx-{}", f.extension()));
+        extract_fresh(&exe, &out, None);
+        assert_eq!(fs::read(out.join("Sample Folder/sub/deeper/data.bin")).unwrap(), data, "{f:?}");
+    }
+    let plain = d.join("plain.exe");
+    fs::write(&plain, &stub).unwrap();
+    assert!(packrat_core::detect(&plain).is_err(), "a program without an archive");
+    // never changed or created
+    assert!(matches!(packrat_core::add(&cabp, &[src.join("hello.txt")], &CreateOptions::default(), &mut Quiet), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn mac_disk_images_and_installers() {
+    let d = scratch("diskimg");
+    let src = make_tree(&d.join("in"));
+    let data = fs::read(src.join("sub/deeper/data.bin")).unwrap();
+    // DMG (compressed) — and its .DS_Store / .fseventsd are left out
+    tool(&d, "/usr/bin/hdiutil", &["create", "-quiet", "-volname", "Test Disk", "-srcfolder", src.to_str().unwrap(), "-format", "UDZO", "t.dmg"], None);
+    let dmg = d.join("t.dmg");
+    assert_eq!(packrat_core::detect(&dmg).unwrap(), Format::DiskImage);
+    let names: Vec<String> = packrat_core::list(&dmg, None).unwrap().into_iter().map(|e| e.name).collect();
+    assert!(names.contains(&"sub/deeper/data.bin".to_string()), "{names:?}");
+    assert!(!names.iter().any(|n| n.contains(".fseventsd") || n.ends_with(".DS_Store")), "{names:?}");
+    let out = d.join("dmg-out");
+    extract_fresh(&dmg, &out, None);
+    assert_eq!(fs::read(out.join("sub/deeper/data.bin")).unwrap(), data);
+    assert_eq!(fs::read_link(out.join("link to hello")).unwrap(), Path::new("hello.txt"));
+    // the image is detached again
+    let info = Command::new("/usr/bin/hdiutil").arg("info").output().unwrap();
+    assert!(!String::from_utf8_lossy(&info.stdout).contains(dmg.to_str().unwrap()), "still attached");
+    // encrypted DMG: password needed, wrong one refused
+    tool(&d, "/usr/bin/hdiutil", &["create", "-quiet", "-encryption", "AES-256", "-stdinpass", "-volname", "Secret", "-srcfolder", src.to_str().unwrap(), "-format", "UDZO", "s.dmg"], Some(b"pw123"));
+    let sdmg = d.join("s.dmg");
+    assert!(matches!(packrat_core::list(&sdmg, None), Err(Error::Password { wrong: false })));
+    assert!(matches!(packrat_core::list(&sdmg, Some("nope")), Err(Error::Password { wrong: true })));
+    let out = d.join("sdmg-out");
+    extract_fresh(&sdmg, &out, Some("pw123"));
+    assert_eq!(fs::read(out.join("hello.txt")).unwrap(), b"hello world\n");
+    // ISO (ISO 9660 + Joliet)
+    tool(&d, "/usr/bin/hdiutil", &["makehybrid", "-quiet", "-iso", "-joliet", "-o", "t.iso", src.to_str().unwrap()], None);
+    let iso = d.join("t.iso");
+    assert_eq!(packrat_core::detect(&iso).unwrap(), Format::DiskImage);
+    let renamed = d.join("disc-image.bin");
+    fs::copy(&iso, &renamed).unwrap();
+    assert_eq!(packrat_core::detect(&renamed).unwrap(), Format::DiskImage, "ISO found by content");
+    let out = d.join("iso-out");
+    extract_fresh(&iso, &out, None);
+    assert_eq!(fs::read(out.join("sub/deeper/data.bin")).unwrap(), data);
+    // installer package: Payload unpacked as folders
+    let root = d.join("pkgroot/Applications/Demo.app/Contents");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Info.plist"), "<plist/>\n").unwrap();
+    tool(&d, "/usr/bin/pkgbuild", &["--quiet", "--root", "pkgroot", "--identifier", "org.example.packrat-test", "--version", "1", "demo.pkg"], None);
+    let pkg = d.join("demo.pkg");
+    assert_eq!(packrat_core::detect(&pkg).unwrap(), Format::Pkg);
+    let names: Vec<String> = packrat_core::list(&pkg, None).unwrap().into_iter().map(|e| e.name).collect();
+    assert!(names.iter().any(|n| n.ends_with("Payload/Applications/Demo.app/Contents/Info.plist")), "{names:?}");
+    let out = d.join("pkg-out");
+    extract_fresh(&pkg, &out, None);
+    let found = names.iter().find(|n| n.ends_with("Info.plist")).unwrap();
+    assert_eq!(fs::read(out.join(found)).unwrap(), b"<plist/>\n");
+    // plain xar
+    tool(src.parent().unwrap(), "/usr/bin/xar", &["-cf", d.join("t.xar").to_str().unwrap(), "Sample Folder"], None);
+    let out = d.join("xar-out");
+    extract_fresh(&d.join("t.xar"), &out, None);
+    assert_eq!(fs::read(out.join("Sample Folder/sub/deeper/data.bin")).unwrap(), data);
+}

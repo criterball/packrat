@@ -97,6 +97,8 @@ func freeURL(_ u: URL) -> URL {
 
 let archiveExtensions = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar",
                          "lz4", "tlz4", "lzma", "tlzma", "lz", "tlz", "br", "z", "taz",
+                         // extract only: Unix/Linux/Windows containers, disk images, installers, self-extracting programs
+                         "cpio", "a", "ar", "deb", "rpm", "cab", "lzh", "lha", "exe", "dmg", "iso", "cdr", "sparseimage", "toast", "pkg", "mpkg", "xar",
                          // the same formats under other names: comic books, Java/Android/iOS apps, add-ons, e-books
                          "cbz", "cbr", "cb7", "cbt", "jar", "apk", "ipa", "xpi", "epub"]
 

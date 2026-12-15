@@ -24,8 +24,13 @@ sha2 = "0.11"
 lz4_flex = "0.14"
 brotli = "9"
 lzma-rust2 = "0.26"
+cab = "0.6"
+delharc = { version = "0.8", features = ["lhx"] }
+chrono = { version = "0.4", default-features = false }
 
 [dev-dependencies]
+cab = "0.6"
+flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate", "xz", "ppmd"] }
 sevenz-rust2 = { version = "0.28", features = ["zstd", "brotli", "lz4", "deflate"] }
 tar = "0.4"

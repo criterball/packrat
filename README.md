@@ -9,10 +9,13 @@ Licence: GNU GPL v3 or later. RAR archives can be extracted but never created.
 ## What it does
 - **Finder right-click menu** (PackRat ▸ Open Archive, Extract Files…, Extract Here, Extract to "name/",
   Test Archive, Add to Archive…, Add to "name.7z" / "name.zip") and Services entries.
-- **Opens** ZIP, 7z, RAR (extract only, through a separate unRAR helper), tar, tar.gz/.bz2/.xz/.zst,
-  single .gz/.bz2/.xz/.zst files, and **split archives** (`name.7z.001`, `.002`, …; any piece will do).
-- **Creates** ZIP (optional AES-256 password), 7z (solid, AES-256, optionally hidden names) and the tar kinds,
-  optionally **cut into pieces** of a chosen size (e.g. `4092M` for FAT32 sticks).
+- **Opens and creates** ZIP (optional AES-256 password; also reads Deflate64, PPMd, XZ and old PKZIP methods),
+  7z (solid, AES-256, optionally hidden names; also reads Zstd/Brotli/LZ4/Deflate from the 7-Zip forks),
+  tar with gzip, bzip2, xz, zstd, lz4, lzip, Brotli or LZMA, the same as single compressed files, and comic
+  book archives (.cbz/.cb7/.cbt); optionally **cut into pieces** (`name.7z.001`, …; any piece opens it).
+- **Opens only**: RAR/.cbr (through a separate unRAR helper), .Z/tar.Z, .jar/.apk/.ipa/.xpi/.epub, .deb, .rpm,
+  .cpio, .a, .cab, LHA/LZH, self-extracting .exe (7z/ZIP/RAR inside), and through macOS's own tools disk images
+  (.dmg, .iso, .cdr, .sparseimage), installer packages (.pkg, payload unpacked) and xar.
 - **Adds files to existing archives** (ZIP, 7z, tar kinds): same names are replaced, the rest is kept; the old
   archive is only replaced when the new one is complete.
 - **Smart "Extract to name/"**: an archive holding one folder or one file gives you that folder or file, not

@@ -35,6 +35,21 @@ pub enum Format {
     Z,
     /// Recognised only (extracting needs the separate RAR helper; never created).
     Rar,
+    // Extract only (see containers.rs and diskimg.rs):
+    Cpio,
+    /// Unix ar archives, including Debian packages (.deb).
+    Ar,
+    Rpm,
+    /// Windows cabinet (.cab).
+    Cab,
+    /// LHA/LZH.
+    Lzh,
+    /// Disk images macOS can attach (.dmg, .iso, .cdr, .sparseimage).
+    DiskImage,
+    /// macOS installer packages (.pkg, .mpkg).
+    Pkg,
+    /// Plain xar archives.
+    Xar,
 }
 
 impl Format {
@@ -62,6 +77,14 @@ impl Format {
             Format::Br => "Brotli",
             Format::Z => "compress (.Z)",
             Format::Rar => "RAR",
+            Format::Cpio => "cpio",
+            Format::Ar => "ar",
+            Format::Rpm => "RPM",
+            Format::Cab => "CAB",
+            Format::Lzh => "LHA",
+            Format::DiskImage => "disk image",
+            Format::Pkg => "installer package",
+            Format::Xar => "xar",
         }
     }
 
@@ -90,6 +113,14 @@ impl Format {
             Format::Br => "br",
             Format::Z => "Z",
             Format::Rar => "rar",
+            Format::Cpio => "cpio",
+            Format::Ar => "ar",
+            Format::Rpm => "rpm",
+            Format::Cab => "cab",
+            Format::Lzh => "lzh",
+            Format::DiskImage => "dmg",
+            Format::Pkg => "pkg",
+            Format::Xar => "xar",
         }
     }
 
@@ -106,7 +137,10 @@ impl Format {
 
     /// PackRat can write this format (RAR and .Z are extract only).
     pub fn can_create(self) -> bool {
-        !matches!(self, Format::Rar | Format::Z | Format::TarZ)
+        !matches!(
+            self,
+            Format::Rar | Format::Z | Format::TarZ | Format::Cpio | Format::Ar | Format::Rpm | Format::Cab | Format::Lzh | Format::DiskImage | Format::Pkg | Format::Xar
+        )
     }
 
     /// Format by name ("zip", "7z", "tar.gz", "tgz", …), for the command line and the app.
@@ -156,8 +190,8 @@ impl Format {
             Format::TarBr => &[".tar.br"],
             Format::TarZ => &[".tar.z", ".taz"],
             Format::Tar => &[".tar", ".cbt"],
-            Format::Zip => &[".zip", ".cbz", ".jar", ".apk", ".ipa", ".xpi", ".epub"],
-            Format::SevenZ => &[".7z", ".cb7"],
+            Format::Zip => &[".zip", ".cbz", ".jar", ".apk", ".ipa", ".xpi", ".epub", ".exe"],
+            Format::SevenZ => &[".7z", ".cb7", ".exe"],
             Format::Gz => &[".gz"],
             Format::Bz2 => &[".bz2"],
             Format::Xz => &[".xz"],
@@ -167,7 +201,15 @@ impl Format {
             Format::Lz => &[".lz"],
             Format::Br => &[".br"],
             Format::Z => &[".z"],
-            Format::Rar => &[".rar", ".cbr"],
+            Format::Rar => &[".rar", ".cbr", ".exe"],
+            Format::Cpio => &[".cpio"],
+            Format::Ar => &[".deb", ".a", ".ar", ".lib"],
+            Format::Rpm => &[".src.rpm", ".rpm"],
+            Format::Cab => &[".cab"],
+            Format::Lzh => &[".lzh", ".lha"],
+            Format::DiskImage => &[".dmg", ".iso", ".cdr", ".sparseimage", ".toast"],
+            Format::Pkg => &[".pkg", ".mpkg"],
+            Format::Xar => &[".xar"],
         };
         for e in exts {
             if lower.ends_with(e) && lower.len() > e.len() {
@@ -261,9 +303,55 @@ pub(crate) fn detect(path: &Path) -> Result<Format> {
         }
     } else if (name.ends_with(".tar") || name.ends_with(".cbt")) && n >= 512 {
         Format::Tar // old (v7) tar without the "ustar" mark
+    } else if h.starts_with(b"070701") || h.starts_with(b"070702") || h.starts_with(b"070707") || h.starts_with(&[0xC7, 0x71]) || h.starts_with(&[0x71, 0xC7]) {
+        Format::Cpio
+    } else if h.starts_with(b"!<arch>\n") {
+        Format::Ar
+    } else if h.starts_with(&[0xED, 0xAB, 0xEE, 0xDB]) {
+        Format::Rpm
+    } else if h.starts_with(b"MSCF") {
+        Format::Cab
+    } else if n >= 7 && h[2] == b'-' && (h[3] == b'l' || h[3] == b'p') && h[6] == b'-' {
+        Format::Lzh // "-lh5-" at offset 2
+    } else if h.starts_with(b"xar!") {
+        if tar_named(&[".pkg", ".mpkg"]) { Format::Pkg } else { Format::Xar }
+    } else if h.starts_with(b"MZ") {
+        // a Windows program: maybe a self-extracting archive
+        if crate::containers::sevenz_offset(path).is_some() {
+            Format::SevenZ
+        } else if crate::containers::has_zip_end(path) {
+            Format::Zip
+        } else if crate::containers::has_rar(path) {
+            Format::Rar
+        } else {
+            return Err(Error::Format(format!("{} is a Windows program without an archive inside", path.display())));
+        }
+    } else if tar_named(&[".dmg", ".iso", ".cdr", ".sparseimage", ".toast"]) || is_iso(path) || is_udif(path) {
+        Format::DiskImage
     } else {
         return Err(Error::Format(format!("{} is not an archive PackRat knows", path.display())));
     })
+}
+
+/// ISO 9660 ("CD001" in the first volume descriptor) or UDF ("NSR0" / "BEA01").
+fn is_iso(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut b = [0u8; 6];
+    for at in [0x8000u64, 0x8800, 0x9000] {
+        if f.seek(SeekFrom::Start(at)).is_ok() && f.read_exact(&mut b).is_ok() && (&b[1..6] == b"CD001" || &b[1..6] == b"BEA01" || &b[1..5] == b"NSR0") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Apple's UDIF disk images end with a 512-byte "koly" block.
+fn is_udif(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut b = [0u8; 4];
+    f.seek(SeekFrom::End(-512)).is_ok() && f.read_exact(&mut b).is_ok() && &b == b"koly"
 }
 
 /// Does the decompressed stream start with a tar header?

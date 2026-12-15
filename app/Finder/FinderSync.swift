@@ -8,6 +8,7 @@ import FinderSync
 
 private let archiveExts: Set<String> = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar",
                                          "lz4", "tlz4", "lzma", "tlzma", "lz", "tlz", "br", "z", "taz",
+                                         "cpio", "a", "ar", "deb", "rpm", "cab", "lzh", "lha", "exe", "dmg", "iso", "cdr", "sparseimage", "toast", "pkg", "mpkg", "xar",
                                          "cbz", "cbr", "cb7", "cbt", "jar", "apk", "ipa", "xpi", "epub"]
 private let doubleExts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".tar.lz", ".tar.br", ".tar.z"]
 

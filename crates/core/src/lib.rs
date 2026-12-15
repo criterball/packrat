@@ -7,6 +7,8 @@
 //! (the unRAR licence is not GPL-compatible). RAR archives are never created.
 
 pub mod checksum;
+mod containers;
+mod diskimg;
 pub mod format;
 mod lzw;
 mod macextras;
@@ -127,6 +129,14 @@ pub fn list(archive: &Path, password: Option<&str>) -> Result<Vec<Entry>> {
         Format::Rar => rar::list(archive, password),
         f if f.is_tar() => tarf::list(archive, f),
         f if f.is_single_stream() => streams::list(archive, f),
+        Format::Cpio => containers::list(|v| containers::cpio(&mut containers::open(archive)?, v)),
+        Format::Ar => containers::list(|v| containers::ar(&mut containers::open(archive)?, v)),
+        Format::Rpm => containers::list(|v| containers::rpm(containers::open(archive)?, v)),
+        Format::Cab => containers::list(|v| containers::cab(archive, v)),
+        Format::Lzh => containers::list(|v| containers::lzh(archive, v)),
+        Format::DiskImage => containers::list(|v| diskimg::disk_image(archive, password, v)),
+        Format::Pkg => containers::list(|v| diskimg::pkg(archive, v)),
+        Format::Xar => containers::list(|v| diskimg::xar(archive, v)),
         f => Err(Error::Unsupported(format!("{} archives", f.name()))),
     }
 }
@@ -167,6 +177,30 @@ fn run_extract(archive: &Path, password: Option<&str>, sink: &mut safe::Sink, ob
         Format::Rar => rar::extract(archive, password, sink, obs),
         f if f.is_tar() => tarf::extract(archive, f, sink, obs),
         f if f.is_single_stream() => streams::extract(archive, f, sink, obs),
+        Format::Cpio => {
+            let mut r = containers::counted(archive, sink)?;
+            containers::extract(sink, obs, |v| containers::cpio(&mut r, v))
+        }
+        Format::Ar => {
+            let mut r = containers::counted(archive, sink)?;
+            containers::extract(sink, obs, |v| containers::ar(&mut r, v))
+        }
+        Format::Rpm => {
+            let r = containers::counted(archive, sink)?;
+            containers::extract(sink, obs, |v| containers::rpm(r, v))
+        }
+        f @ (Format::Cab | Format::Lzh | Format::DiskImage | Format::Pkg | Format::Xar) => {
+            // sizes known up front (listing these is cheap, or the tree is unpacked anyway)
+            let entries = list(archive, password)?;
+            sink.total = entries.iter().map(|e| e.size).sum();
+            match f {
+                Format::Cab => containers::extract(sink, obs, |v| containers::cab(archive, v)),
+                Format::Lzh => containers::extract(sink, obs, |v| containers::lzh(archive, v)),
+                Format::DiskImage => containers::extract(sink, obs, |v| diskimg::disk_image(archive, password, v)),
+                Format::Pkg => containers::extract(sink, obs, |v| diskimg::pkg(archive, v)),
+                _ => containers::extract(sink, obs, |v| diskimg::xar(archive, v)),
+            }
+        }
         f => Err(Error::Unsupported(format!("{} archives", f.name()))),
     }
 }
