@@ -10,6 +10,7 @@ enum Action: String {
     case addDialog = "add"
     case addZip = "add-zip"
     case add7z = "add-7z"
+    case addDefault = "add-default" // Finder's one quick-add item: the default format (a= says which)
     case open = "open" // Open With: extract to a folder next to the archive
     case openArchive = "open-archive" // the archive browser
     case checksum = "checksum" // CRC/SHA of the files (off unless switched on in Settings)

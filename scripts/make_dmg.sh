@@ -36,7 +36,7 @@ only comes back after the new version has been opened. Services may need a log o
 
 USE
 Right-click files in Finder > PackRat: Open Archive, Extract Here, Extract to "name/",
-Test Archive, Add to Archive…, Add to "name.7z" / "name.zip".
+Add to Archive…, Add to "name.zip" (your default format: change it in PackRat's Settings).
 Opens ZIP, 7z, RAR, tar (.gz .bz2 .xz .zst .lz4 .lz .br .lzma .Z), single compressed files, comic
 archives, .jar/.apk/.epub, .deb/.rpm/.cpio, .cab, LHA, self-extracting .exe, disk images (.dmg, .iso),
 installer packages (.pkg), and split archives (name.7z.001, .002, …: open any piece). Add to Archive… can cut a new archive into pieces, and adds

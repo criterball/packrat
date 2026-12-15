@@ -7,8 +7,9 @@ to extract or compress them. Written in Rust (engine) and Swift (Finder menu and
 Licence: GNU GPL v3 or later. RAR archives can be extracted but never created.
 
 ## What it does
-- **Finder right-click menu** (PackRat ▸ Open Archive, Extract Files…, Extract Here, Extract to "name/",
-  Test Archive, Add to Archive…, Add to "name.7z" / "name.zip") and Services entries.
+- **Finder right-click menu**, kept short: PackRat ▸ Open Archive, Extract Here, Extract to "name/",
+  Add to Archive…, Add to "name.zip" (the default format, set in Settings). Services entries as a
+  fallback while the Finder menu is off.
 - **Opens and creates** ZIP (optional AES-256 password; also reads Deflate64, PPMd, XZ and old PKZIP methods),
   7z (solid, AES-256, optionally hidden names; also reads Zstd/Brotli/LZ4/Deflate from the 7-Zip forks),
   tar with gzip, bzip2, xz, zstd, lz4, lzip, Brotli or LZMA, the same as single compressed files, and comic

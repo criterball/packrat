@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PackRat's Finder menu (a Finder Sync extension): "PackRat ▸ Extract Here / Extract to "name/" /
-// Test / Add to archive… / Add to "name.zip" / Add to "name.7z"", like 7-Zip's context menu.
+// PackRat's Finder menu (a Finder Sync extension), kept short: "PackRat ▸ Open Archive / Extract Here /
+// Extract to "name/" / Add to Archive… / Add to "name.zip"" (the quick item uses the default format
+// from Settings). Testing and choosing a destination are in Open Archive.
 // Extensions are sandboxed and cannot touch the files: each item hands the selection to the
 // PackRat app through a packrat:// link.
 import Cocoa
@@ -18,11 +19,20 @@ class FinderSync: FIFinderSync {
     /// read PackRat's settings, so the app announces them and the extension remembers the answer.
     private var checksumMenu: Bool { UserDefaults.standard.bool(forKey: "checksumMenu") }
 
+    /// Format of the quick "Add to name.…" item: PackRat's default format (zip until changed).
+    private var quickFormat: String {
+        let f = UserDefaults.standard.string(forKey: "defaultFormat") ?? "zip"
+        return f.isEmpty || f.contains("/") ? "zip" : f
+    }
+
     override init() {
         super.init()
         FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/")]
         DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("org.packrat.PackRat.checksumMenu"), object: nil, queue: .main) { n in
             UserDefaults.standard.set((n.object as? String) == "on", forKey: "checksumMenu")
+        }
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("org.packrat.PackRat.defaultFormat"), object: nil, queue: .main) { n in
+            if let f = n.object as? String { UserDefaults.standard.set(f, forKey: "defaultFormat") }
         }
     }
 
@@ -54,16 +64,13 @@ class FinderSync: FIFinderSync {
         func add(_ title: String, _ sel: Selector) { sub.addItem(withTitle: title, action: sel, keyEquivalent: "") }
         if !archives.isEmpty {
             if archives.count == 1 { add("Open Archive", #selector(openArchive(_:))) }
-            add("Extract Files\u{2026}", #selector(extractAsk(_:)))
             add("Extract Here", #selector(extractHere(_:)))
             add(archives.count == 1 ? "Extract to \u{201C}\(stem(archives[0]))/\u{201D}" : "Extract Each to Its Own Folder", #selector(extractTo(_:)))
-            add("Test Archive", #selector(test(_:)))
             sub.addItem(.separator())
         }
         let b = base(items)
         add("Add to Archive\u{2026}", #selector(addDialog(_:)))
-        add("Add to \u{201C}\(b).7z\u{201D}", #selector(add7z(_:)))
-        add("Add to \u{201C}\(b).zip\u{201D}", #selector(addZip(_:)))
+        add("Add to \u{201C}\(b).\(quickFormat)\u{201D}", #selector(addQuick(_:)))
         if checksumMenu {
             sub.addItem(.separator())
             let sums = NSMenu(title: "Checksum")
@@ -83,13 +90,10 @@ class FinderSync: FIFinderSync {
     }
 
     @objc func openArchive(_ s: AnyObject?) { send("open-archive") }
-    @objc func extractAsk(_ s: AnyObject?) { send("extract-ask") }
     @objc func extractHere(_ s: AnyObject?) { send("extract-here") }
     @objc func extractTo(_ s: AnyObject?) { send("extract-to") }
-    @objc func test(_ s: AnyObject?) { send("test") }
     @objc func addDialog(_ s: AnyObject?) { send("add") }
-    @objc func add7z(_ s: AnyObject?) { send("add-7z") }
-    @objc func addZip(_ s: AnyObject?) { send("add-zip") }
+    @objc func addQuick(_ s: AnyObject?) { send("add-default", algo: quickFormat) }
     @objc func crc32(_ s: AnyObject?) { send("checksum", algo: "crc32") }
     @objc func crc64(_ s: AnyObject?) { send("checksum", algo: "crc64") }
     @objc func sha1(_ s: AnyObject?) { send("checksum", algo: "sha1") }

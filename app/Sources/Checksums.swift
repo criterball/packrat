@@ -8,11 +8,14 @@ import Cocoa
 let checksumAlgos: [(String, String)] = [("crc32", "CRC-32"), ("crc64", "CRC-64"), ("sha1", "SHA-1"), ("sha256", "SHA-256"), ("sha512", "SHA-512")]
 
 /// Tells the Finder menu (a sandboxed extension that cannot read PackRat's settings) whether to
-/// show its Checksum items. It remembers the last answer.
+/// show its Checksum items and which format its quick "Add to name.zip" item uses. It remembers
+/// the last answers.
 func broadcastChecksumMenu() {
-    DistributedNotificationCenter.default().postNotificationName(
-        NSNotification.Name("org.packrat.PackRat.checksumMenu"), object: Settings.checksumMenu ? "on" : "off",
-        userInfo: nil, deliverImmediately: true)
+    let c = DistributedNotificationCenter.default()
+    c.postNotificationName(NSNotification.Name("org.packrat.PackRat.checksumMenu"), object: Settings.checksumMenu ? "on" : "off",
+                           userInfo: nil, deliverImmediately: true)
+    c.postNotificationName(NSNotification.Name("org.packrat.PackRat.defaultFormat"), object: Settings.defaultFormat,
+                           userInfo: nil, deliverImmediately: true)
 }
 
 final class ChecksumWindow: ThemedWindow, NSTextFieldDelegate {

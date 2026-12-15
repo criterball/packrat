@@ -33,7 +33,7 @@ final class SettingsWindow: ThemedWindow {
     init() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 340), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: w)
-        w.title = "PackRat Settings"
+        w.title = "\(appTitle) Settings"
         w.isReleasedWhenClosed = false
         for t in ThemeName.allCases { theme.addItem(withTitle: t.title) }
         for s in TextSize.allCases { size.addItem(withTitle: s.title) }
@@ -101,17 +101,15 @@ EXPERIMENTAL: keep backups of anything important.
 
 THE FINDER MENU
 Right-click files or folders in Finder and choose PackRat:
-• Open Archive — look inside: go into folders, open a file, extract only what you select.
-• Extract Files… — choose a folder to extract into.
+• Open Archive — look inside: go into folders, open a file, extract only what you select (anywhere you like), or test the archive.
 • Extract Here — into the folder the archive is in.
 • Extract to "name/" — into a new folder named after the archive. If the archive holds just one folder or one file, you get that folder or file directly, without a second folder around it (no "Photos/Photos/"). Can be switched off in Settings.
-• Test Archive — checks that everything in it can be unpacked (nothing is written).
 • Add to Archive… — choose name, format, compression, password and split size. If the archive already exists, the files are added to it (items with the same name are replaced).
-• Add to "name.7z" / "name.zip" — straight away, with your default settings.
+• Add to "name.zip" — straight away, in your default format (ZIP until you choose another in Settings: then the menu shows that one, for example "name.7z").
 If the menu is missing: open PackRat and click "Turn on" (or "Use this copy") next to "Finder right-click menu", or switch on "PackRat Finder Menu" in System Settings › General › Login Items & Extensions › Finder. If it still does not appear, relaunch Finder (hold Option, right-click Finder in the Dock › Relaunch).
 
 SERVICES
-Right-click › Services › PackRat (at the bottom of the menu) also offers Extract to Folder, Extract Here, Add to Archive… and Add to .zip. If they are missing: System Settings › Keyboard › Keyboard Shortcuts › Services › Files and Folders, tick them (or log out and in once after installing).
+While the PackRat Finder menu is on, PackRat's Services are hidden (they would repeat the same items). With the Finder menu off, right-click › Services › PackRat offers Extract to Folder, Extract Here, Add to Archive… and Add to .zip instead.
 
 FORMATS
 Opens and creates: ZIP (opens everywhere), 7z (smallest), tar and its compressed kinds (tar.gz, tar.bz2, tar.xz, tar.zst, tar.lz4, tar.lz, tar.br, tar.lzma), single compressed files (.gz, .bz2, .xz, .zst, .lz4, .lz, .br, .lzma), comic book archives (.cbz, .cb7, .cbt).
@@ -149,7 +147,7 @@ final class HelpWindow: ThemedWindow {
     init() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init(window: w)
-        w.title = "PackRat Help"
+        w.title = "\(appTitle) Help"
         w.isReleasedWhenClosed = false
         let scroll = NSTextView.scrollableTextView()
         let tv = scroll.documentView as! NSTextView

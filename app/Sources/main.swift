@@ -5,6 +5,10 @@ import Cocoa
 
 let finderExtensionID = "org.packrat.PackRat.FinderSync"
 
+/// The version from Info.plist (set from Cargo.toml by make_app.sh), and "PackRat 0.0.8" for title bars.
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+let appTitle = appVersion.isEmpty ? "PackRat" : "PackRat \(appVersion)"
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var queue: [Job] = []
     private var current: JobRunner?
@@ -97,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// First start of a new version: switch the Finder menu on (unless the user turned it off) and
     /// let macOS re-read PackRat's Services.
     private func firstStartOfThisVersion() {
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let ver = appVersion
         let d = UserDefaults.standard
         guard d.string(forKey: "lastVersion") != ver else { return }
         d.set(ver, forKey: "lastVersion")
@@ -211,8 +215,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // only what PackRat offers (the link could come from anywhere)
             let ok = algo == "all" || algo.split(separator: ",").allSatisfy { a in checksumAlgos.contains { $0.0 == a } }
             enqueue(.checksum(files, algo: ok ? algo : "sha256"))
-        case .addZip, .add7z:
-            let ext = action == .addZip ? "zip" : "7z"
+        case .addZip, .add7z, .addDefault:
+            // the Finder menu names the format it showed; anything unknown falls back to the default
+            let shown = AddWindow.formats.contains { $0.0 == algo } ? algo : Settings.defaultFormat
+            let ext = action == .addZip ? "zip" : action == .add7z ? "7z" : shown
             let dir = files[0].deletingLastPathComponent()
             var s = AddSettings(archive: freeURL(dir.appendingPathComponent(suggestedBase(files) + "." + ext)))
             s.format = ext
@@ -302,7 +308,7 @@ final class MainWindow: ThemedWindow {
     init(app: AppDelegate) {
         self.app = app
         super.init(window: NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false))
-        window.title = "PackRat"
+        window.title = appTitle
         window.isReleasedWhenClosed = false
         let drop = DropView(frame: .zero)
         drop.onDrop = { [weak app] urls in app?.handle(files: urls) }
@@ -318,7 +324,18 @@ final class MainWindow: ThemedWindow {
         NSLayoutConstraint.activate([inner.centerXAnchor.constraint(equalTo: drop.centerXAnchor), inner.centerYAnchor.constraint(equalTo: drop.centerYAnchor)])
         let compress = NSButton(title: "Compress…", target: self, action: #selector(compress))
         let extract = NSButton(title: "Extract…", target: self, action: #selector(extract))
-        let buttons = NSStackView(views: [compress, extract, NSView()])
+        // Settings: a small, plain cog at the right end of the button row
+        let gear = NSButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings") ?? NSImage(), target: app, action: #selector(AppDelegate.showSettings))
+        gear.title = "" // AppKit gives image buttons the title "Button"; the theme would draw it
+        gear.imagePosition = .imageOnly
+        gear.isBordered = false
+        gear.imageScaling = .scaleProportionallyDown
+        gear.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        gear.identifier = keepColorID
+        gear.contentTintColor = .secondaryLabelColor
+        gear.toolTip = "Settings (\u{2318},)"
+        gear.setAccessibilityLabel("Settings")
+        let buttons = NSStackView(views: [compress, extract, NSView(), gear])
         finderButton.target = self
         finderButton.action = #selector(toggleFinder)
         let finderRow = NSStackView(views: [finderStatus, NSView(), finderButton])
@@ -403,6 +420,28 @@ final class MainWindow: ThemedWindow {
             try? p.run()
             p.waitUntilExit()
         }
+        showServices(!on)
+    }
+
+    /// PackRat's Services (Add to .zip, Add to Archive…, Extract Here, Extract to Folder) are the
+    /// fallback when the PackRat ▸ Finder menu is off. With it on they would show twice in the
+    /// right-click menu, so they are hidden then: the same switch as System Settings › Keyboard ›
+    /// Keyboard Shortcuts › Services (pbs's NSServicesStatus).
+    static func showServices(_ show: Bool) {
+        guard let services = Bundle.main.object(forInfoDictionaryKey: "NSServices") as? [[String: Any]],
+              let id = Bundle.main.bundleIdentifier, let pbs = UserDefaults(suiteName: "pbs") else { return }
+        var status = pbs.dictionary(forKey: "NSServicesStatus") ?? [:]
+        for s in services {
+            guard let item = (s["NSMenuItem"] as? [String: String])?["default"], let msg = s["NSMessage"] as? String else { continue }
+            let modes: [String: Bool] = ["ContextMenu": show, "ServicesMenu": show, "FinderPreview": show, "TouchBar": show]
+            status["\(id) - \(item) - \(msg)"] = ["enabled_context_menu": show, "enabled_services_menu": show, "presentation_modes": modes] as [String: Any]
+        }
+        pbs.set(status, forKey: "NSServicesStatus")
+        pbs.synchronize()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/System/Library/CoreServices/pbs")
+        p.arguments = ["-update"]
+        try? p.run()
     }
 
     @objc private func toggleFinder() {

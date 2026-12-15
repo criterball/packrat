@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "packrat-cli"
-version = "0.0.7"
+version = "0.0.10"
 dependencies = [
  "libc",
  "packrat-core",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "packrat-core"
-version = "0.0.7"
+version = "0.0.10"
 dependencies = [
  "brotli",
  "bzip2",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "packrat-unrar"
-version = "0.0.7"
+version = "0.0.10"
 dependencies = [
  "serde_json",
  "unrar",

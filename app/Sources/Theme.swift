@@ -38,7 +38,7 @@ enum Settings {
     /// Default format in "Add to Archive" ("zip", "7z", …).
     static var defaultFormat: String {
         get { d.string(forKey: "defaultFormat") ?? "zip" }
-        set { d.set(newValue, forKey: "defaultFormat"); changed() }
+        set { d.set(newValue, forKey: "defaultFormat"); changed(); broadcastChecksumMenu() }
     }
     /// Leave .DS_Store and ._ files out of new archives.
     static var skipMacFiles: Bool {
@@ -177,7 +177,9 @@ enum Themer {
             } else if !title.isEmpty {
                 b.attributedTitle = NSAttributedString(string: title, attributes: [.font: b.font ?? NSFont.systemFont(ofSize: 13)])
             }
-            if let a = t.accent { b.contentTintColor = a } else { b.contentTintColor = nil }
+            if b.identifier == keepColorID {
+                b.contentTintColor = t.secondary ?? .secondaryLabelColor
+            } else if let a = t.accent { b.contentTintColor = a } else { b.contentTintColor = nil }
         } else if let p = v as? NSPopUpButton {
             if fonts {
                 let base = baseSizes.object(forKey: p)?.doubleValue ?? Double(p.font?.pointSize ?? 13)
