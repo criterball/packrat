@@ -14,10 +14,25 @@ pub enum Format {
     TarBz2,
     TarXz,
     TarZst,
+    TarLz4,
+    TarLzma,
+    TarLz,
+    TarBr,
+    /// tar.Z (old Unix compress): extract only.
+    TarZ,
     Gz,
     Bz2,
     Xz,
     Zst,
+    Lz4,
+    /// The old ".lzma" format (LZMA "alone", before xz).
+    Lzma,
+    /// lzip (.lz).
+    Lz,
+    /// Brotli (.br).
+    Br,
+    /// Unix compress (.Z): extract only.
+    Z,
     /// Recognised only (extracting needs the separate RAR helper; never created).
     Rar,
 }
@@ -32,10 +47,20 @@ impl Format {
             Format::TarBz2 => "tar.bz2",
             Format::TarXz => "tar.xz",
             Format::TarZst => "tar.zst",
+            Format::TarLz4 => "tar.lz4",
+            Format::TarLzma => "tar.lzma",
+            Format::TarLz => "tar.lz",
+            Format::TarBr => "tar.br",
+            Format::TarZ => "tar.Z",
             Format::Gz => "gzip",
             Format::Bz2 => "bzip2",
             Format::Xz => "xz",
             Format::Zst => "zstd",
+            Format::Lz4 => "LZ4",
+            Format::Lzma => "LZMA",
+            Format::Lz => "lzip",
+            Format::Br => "Brotli",
+            Format::Z => "compress (.Z)",
             Format::Rar => "RAR",
         }
     }
@@ -50,24 +75,48 @@ impl Format {
             Format::TarBz2 => "tar.bz2",
             Format::TarXz => "tar.xz",
             Format::TarZst => "tar.zst",
+            Format::TarLz4 => "tar.lz4",
+            Format::TarLzma => "tar.lzma",
+            Format::TarLz => "tar.lz",
+            Format::TarBr => "tar.br",
+            Format::TarZ => "tar.Z",
             Format::Gz => "gz",
             Format::Bz2 => "bz2",
             Format::Xz => "xz",
             Format::Zst => "zst",
+            Format::Lz4 => "lz4",
+            Format::Lzma => "lzma",
+            Format::Lz => "lz",
+            Format::Br => "br",
+            Format::Z => "Z",
             Format::Rar => "rar",
         }
     }
 
     pub fn is_tar(self) -> bool {
-        matches!(self, Format::Tar | Format::TarGz | Format::TarBz2 | Format::TarXz | Format::TarZst)
+        matches!(
+            self,
+            Format::Tar | Format::TarGz | Format::TarBz2 | Format::TarXz | Format::TarZst | Format::TarLz4 | Format::TarLzma | Format::TarLz | Format::TarBr | Format::TarZ
+        )
     }
 
     pub fn is_single_stream(self) -> bool {
-        matches!(self, Format::Gz | Format::Bz2 | Format::Xz | Format::Zst)
+        matches!(self, Format::Gz | Format::Bz2 | Format::Xz | Format::Zst | Format::Lz4 | Format::Lzma | Format::Lz | Format::Br | Format::Z)
+    }
+
+    /// PackRat can write this format (RAR and .Z are extract only).
+    pub fn can_create(self) -> bool {
+        !matches!(self, Format::Rar | Format::Z | Format::TarZ)
     }
 
     /// Format by name ("zip", "7z", "tar.gz", "tgz", …), for the command line and the app.
     pub fn parse(s: &str) -> Option<Format> {
+        if s.trim_start_matches('.') == "Z" {
+            return Some(Format::Z);
+        }
+        if s.trim_start_matches('.') == "tar.Z" || s.trim_start_matches('.') == "taz" {
+            return Some(Format::TarZ);
+        }
         Some(match s.to_ascii_lowercase().trim_start_matches('.') {
             "zip" | "cbz" => Format::Zip,
             "7z" | "cb7" => Format::SevenZ,
@@ -80,6 +129,14 @@ impl Format {
             "bz2" | "bzip2" => Format::Bz2,
             "xz" => Format::Xz,
             "zst" | "zstd" => Format::Zst,
+            "tar.lz4" | "tlz4" => Format::TarLz4,
+            "tar.lzma" | "tlzma" => Format::TarLzma,
+            "tar.lz" | "tlz" => Format::TarLz,
+            "tar.br" => Format::TarBr,
+            "lz4" => Format::Lz4,
+            "lzma" => Format::Lzma,
+            "lz" | "lzip" => Format::Lz,
+            "br" | "brotli" => Format::Br,
             "rar" => Format::Rar,
             _ => return None,
         })
@@ -93,6 +150,11 @@ impl Format {
             Format::TarBz2 => &[".tar.bz2", ".tbz2", ".tbz"],
             Format::TarXz => &[".tar.xz", ".txz"],
             Format::TarZst => &[".tar.zst", ".tzst"],
+            Format::TarLz4 => &[".tar.lz4", ".tlz4"],
+            Format::TarLzma => &[".tar.lzma", ".tlzma", ".tlz"],
+            Format::TarLz => &[".tar.lz", ".tlz"],
+            Format::TarBr => &[".tar.br"],
+            Format::TarZ => &[".tar.z", ".taz"],
             Format::Tar => &[".tar", ".cbt"],
             Format::Zip => &[".zip", ".cbz", ".jar", ".apk", ".ipa", ".xpi", ".epub"],
             Format::SevenZ => &[".7z", ".cb7"],
@@ -100,6 +162,11 @@ impl Format {
             Format::Bz2 => &[".bz2"],
             Format::Xz => &[".xz"],
             Format::Zst => &[".zst"],
+            Format::Lz4 => &[".lz4"],
+            Format::Lzma => &[".lzma"],
+            Format::Lz => &[".lz"],
+            Format::Br => &[".br"],
+            Format::Z => &[".z"],
             Format::Rar => &[".rar", ".cbr"],
         };
         for e in exts {
@@ -158,8 +225,40 @@ pub(crate) fn detect(path: &Path) -> Result<Format> {
         } else {
             Format::Zst
         }
+    } else if h.starts_with(&[0x04, 0x22, 0x4D, 0x18]) {
+        if tar_named(&[".tar.lz4", ".tlz4"]) || inner_is_tar(path, Format::TarLz4) {
+            Format::TarLz4
+        } else {
+            Format::Lz4
+        }
+    } else if h.starts_with(b"LZIP") {
+        if tar_named(&[".tar.lz", ".tlz"]) || inner_is_tar(path, Format::TarLz) {
+            Format::TarLz
+        } else {
+            Format::Lz
+        }
+    } else if h.starts_with(&[0x1F, 0x9D]) {
+        if tar_named(&[".tar.z", ".taz"]) || inner_is_tar(path, Format::TarZ) {
+            Format::TarZ
+        } else {
+            Format::Z
+        }
     } else if n >= 262 && &h[257..262] == b"ustar" {
         Format::Tar
+    } else if n >= 13 && h[0] < 225 && tar_named(&[".lzma", ".tlzma", ".tlz"]) {
+        // LZMA "alone" has no signature: properties byte (< 225), then the dictionary size
+        if tar_named(&[".tar.lzma", ".tlzma", ".tlz"]) || inner_is_tar(path, Format::TarLzma) {
+            Format::TarLzma
+        } else {
+            Format::Lzma
+        }
+    } else if tar_named(&[".br"]) {
+        // Brotli has no signature either: known by its name
+        if tar_named(&[".tar.br"]) || inner_is_tar(path, Format::TarBr) {
+            Format::TarBr
+        } else {
+            Format::Br
+        }
     } else if (name.ends_with(".tar") || name.ends_with(".cbt")) && n >= 512 {
         Format::Tar // old (v7) tar without the "ustar" mark
     } else {

@@ -31,6 +31,14 @@ fn wrap<R: Read + 'static>(r: R, f: Format) -> Result<Box<dyn Read>> {
         Format::Bz2 | Format::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
         Format::Xz | Format::TarXz => Box::new(liblzma::read::XzDecoder::new_multi_decoder(r)),
         Format::Zst | Format::TarZst => Box::new(zstd::Decoder::new(r).map_err(io_err("zstd"))?),
+        Format::Lz4 | Format::TarLz4 => Box::new(lz4_flex::frame::FrameDecoder::new(r)),
+        Format::Lzma | Format::TarLzma => {
+            let s = liblzma::stream::Stream::new_lzma_decoder(u64::MAX).map_err(|e| Error::Format(format!("lzma: {e}")))?;
+            Box::new(liblzma::read::XzDecoder::new_stream(r, s))
+        }
+        Format::Lz | Format::TarLz => Box::new(lzma_rust2::LzipReader::new(r)),
+        Format::Br | Format::TarBr => Box::new(brotli::Decompressor::new(r, 64 * 1024)),
+        Format::Z | Format::TarZ => Box::new(crate::lzw::ZReader::new(r).map_err(|e| Error::Format(e.to_string()))?),
         Format::Tar => Box::new(r),
         other => return Err(Error::Unsupported(format!("{} stream", other.name()))),
     })
@@ -53,6 +61,10 @@ pub(crate) enum Encoder {
     Bz2(bzip2::write::BzEncoder<BufWriter<File>>),
     Xz(liblzma::write::XzEncoder<BufWriter<File>>),
     Zst(zstd::Encoder<'static, BufWriter<File>>),
+    Lz4(lz4_flex::frame::FrameEncoder<BufWriter<File>>),
+    Lzma(liblzma::write::XzEncoder<BufWriter<File>>),
+    Lz(lzma_rust2::LzipWriter<BufWriter<File>>),
+    Br(Box<brotli::CompressorWriter<BufWriter<File>>>),
 }
 
 impl Write for Encoder {
@@ -63,6 +75,10 @@ impl Write for Encoder {
             Encoder::Bz2(w) => w.write(b),
             Encoder::Xz(w) => w.write(b),
             Encoder::Zst(w) => w.write(b),
+            Encoder::Lz4(w) => w.write(b),
+            Encoder::Lzma(w) => w.write(b),
+            Encoder::Lz(w) => w.write(b),
+            Encoder::Br(w) => w.write(b),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -72,6 +88,10 @@ impl Write for Encoder {
             Encoder::Bz2(w) => w.flush(),
             Encoder::Xz(w) => w.flush(),
             Encoder::Zst(w) => w.flush(),
+            Encoder::Lz4(w) => w.flush(),
+            Encoder::Lzma(w) => w.flush(),
+            Encoder::Lz(w) => w.flush(),
+            Encoder::Br(w) => w.flush(),
         }
     }
 }
@@ -88,6 +108,15 @@ impl Encoder {
             Format::Xz | Format::TarXz => Encoder::Xz(liblzma::write::XzEncoder::new(file, l)),
             // zstd levels go to 19: 7-Zip's 1…9 spread over 1…19
             Format::Zst | Format::TarZst => Encoder::Zst(zstd::Encoder::new(file, (l as i32 * 2).clamp(1, 19)).map_err(io_err("zstd"))?),
+            Format::Lz4 | Format::TarLz4 => Encoder::Lz4(lz4_flex::frame::FrameEncoder::new(file)),
+            Format::Lzma | Format::TarLzma => {
+                let o = liblzma::stream::LzmaOptions::new_preset(l).map_err(|e| Error::Format(format!("lzma: {e}")))?;
+                let s = liblzma::stream::Stream::new_lzma_encoder(&o).map_err(|e| Error::Format(format!("lzma: {e}")))?;
+                Encoder::Lzma(liblzma::write::XzEncoder::new_stream(file, s))
+            }
+            Format::Lz | Format::TarLz => Encoder::Lz(lzma_rust2::LzipWriter::new(file, lzma_rust2::LzipOptions::with_preset(l))),
+            // Brotli quality goes to 11 (very slow): 7-Zip's 1…9 -> 1…10
+            Format::Br | Format::TarBr => Encoder::Br(Box::new(brotli::CompressorWriter::new(file, 64 * 1024, (l + 1).min(10), 22))),
             other => return Err(Error::Unsupported(format!("{} stream", other.name()))),
         })
     }
@@ -99,6 +128,13 @@ impl Encoder {
             Encoder::Bz2(e) => e.finish().map_err(io_err("bzip2"))?,
             Encoder::Xz(e) => e.finish().map_err(io_err("xz"))?,
             Encoder::Zst(e) => e.finish().map_err(io_err("zstd"))?,
+            Encoder::Lz4(e) => e.finish().map_err(|e| Error::Io(std::io::Error::other(e.to_string()), "lz4".into()))?,
+            Encoder::Lzma(e) => e.finish().map_err(io_err("lzma"))?,
+            Encoder::Lz(e) => e.finish().map_err(io_err("lzip"))?,
+            Encoder::Br(mut e) => {
+                e.flush().map_err(io_err("brotli"))?;
+                e.into_inner()
+            }
         };
         let f = w.into_inner().map_err(|e| Error::Io(e.into_error(), "writing".into()))?;
         f.sync_all().map_err(io_err("writing"))

@@ -24,6 +24,7 @@ pub(crate) fn add(archive: &Path, inputs: &[PathBuf], opts: &CreateOptions, obs:
     let format = crate::detect(archive)?;
     match format {
         Format::Rar => return Err(Error::Unsupported("changing RAR archives (licence: extract only)".into())),
+        f if !f.can_create() => return Err(Error::Unsupported(format!("changing {} archives (PackRat extracts them only)", f.name()))),
         f if f.is_single_stream() => {
             return Err(Error::Unsupported(format!("{} holds exactly one file (use a tar.{} for more)", f.name(), f.extension())))
         }

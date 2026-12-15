@@ -463,6 +463,9 @@ name = "lzma-rust2"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2",
+]
 
 [[package]]
 name = "memchr"
@@ -519,11 +522,14 @@ dependencies = [
 name = "packrat-core"
 version = "0.0.6"
 dependencies = [
+ "brotli",
  "bzip2",
  "crc32fast",
  "flate2",
  "libc",
  "liblzma",
+ "lz4_flex",
+ "lzma-rust2 0.26.1",
  "serde_json",
  "sevenz-rust2",
  "sha1",

@@ -85,7 +85,7 @@ func freeURL(_ u: URL) -> URL {
     let dir = u.deletingLastPathComponent()
     let name = u.lastPathComponent
     // keep double extensions like .tar.gz together
-    let exts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+    let exts = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".tar.lz", ".tar.br"]
     let ext = exts.first { name.lowercased().hasSuffix($0) } ?? (u.pathExtension.isEmpty ? "" : "." + u.pathExtension)
     let stem = String(name.dropLast(ext.count))
     for n in 2... {
@@ -96,6 +96,7 @@ func freeURL(_ u: URL) -> URL {
 }
 
 let archiveExtensions = ["zip", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "rar",
+                         "lz4", "tlz4", "lzma", "tlzma", "lz", "tlz", "br", "z", "taz",
                          // the same formats under other names: comic books, Java/Android/iOS apps, add-ons, e-books
                          "cbz", "cbr", "cb7", "cbt", "jar", "apk", "ipa", "xpi", "epub"]
 

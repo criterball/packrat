@@ -711,3 +711,82 @@ fn archives_under_other_names() {
     assert_eq!(packrat_core::detect(&cbr).unwrap(), Format::Rar);
     assert_eq!(packrat_core::stem(&cbr).unwrap(), "x");
 }
+
+#[test]
+fn more_single_file_compressions() {
+    let d = scratch("streams2");
+    let src = make_tree(&d.join("in"));
+    let x = ExtractOptions { overwrite: Overwrite::Replace, ..Default::default() };
+    let want = without_junk(snapshot(&src));
+    // round trips: single files and tars, every level kind
+    for (f, single) in [(Format::Lz4, Format::Lz4), (Format::Lzma, Format::Lzma), (Format::Lz, Format::Lz), (Format::Br, Format::Br)] {
+        let _ = single;
+        for level in [1, 5, 9] {
+            let one = d.join(format!("one-{level}.{}", f.extension()));
+            packrat_core::create(&one, &[src.join("sub/deeper/data.bin")], &CreateOptions { format: f, level, ..Default::default() }, &mut Quiet).unwrap();
+            assert_eq!(packrat_core::detect(&one).unwrap(), f, "{f:?}");
+            let out = d.join(format!("o-{level}-{}", f.extension()));
+            packrat_core::extract(&one, &out, &x, &mut Quiet).unwrap();
+            assert_eq!(fs::read(out.join(format!("one-{level}"))).unwrap(), fs::read(src.join("sub/deeper/data.bin")).unwrap(), "{f:?}");
+        }
+    }
+    for f in [Format::TarLz4, Format::TarLzma, Format::TarLz, Format::TarBr] {
+        let a = d.join(format!("t.{}", f.extension()));
+        packrat_core::create(&a, &[src.clone()], &CreateOptions { format: f, ..Default::default() }, &mut Quiet).unwrap();
+        assert_eq!(packrat_core::detect(&a).unwrap(), f, "{f:?}");
+        let out = d.join(format!("t-{}", f.extension()));
+        packrat_core::extract(&a, &out, &x, &mut Quiet).unwrap();
+        assert_eq!(snapshot(&out.join("Sample Folder")), want, "{f:?}");
+        // and adding to it works too
+        packrat_core::add(&a, &[src.join("hello.txt")], &CreateOptions::default(), &mut Quiet).unwrap();
+        assert!(packrat_core::list(&a, None).unwrap().iter().any(|e| e.name == "hello.txt"), "{f:?}");
+    }
+    // Apple's tar (libarchive) reads ours and we read its lzma / lzip tars
+    for (f, flag) in [(Format::TarLzma, "--lzma"), (Format::TarLz, "--lzip")] {
+        let ours = d.join(format!("t.{}", f.extension()));
+        let st = Command::new("/usr/bin/tar").arg("-tf").arg(&ours).output().unwrap();
+        assert!(st.status.success() && String::from_utf8_lossy(&st.stdout).contains("Sample Folder/hello.txt"), "{f:?} {}", String::from_utf8_lossy(&st.stderr));
+        let theirs = d.join(format!("apple.{}", f.extension()));
+        let st = Command::new("/usr/bin/tar").arg("-c").arg(flag).arg("-f").arg(&theirs).arg("-C").arg(src.parent().unwrap()).arg("Sample Folder").status().unwrap();
+        assert!(st.success());
+        assert_eq!(packrat_core::detect(&theirs).unwrap(), f, "{f:?}");
+        let out = d.join(format!("apple-{}", f.extension()));
+        packrat_core::extract(&theirs, &out, &x, &mut Quiet).unwrap();
+        assert!(out.join("Sample Folder/sub/deeper/data.bin").is_file(), "{f:?}");
+    }
+    // .Z from the real `compress` program: small, and big enough for code-width changes and
+    // table resets (mixed text and noise)
+    let mut big: Vec<u8> = Vec::new();
+    let mut r = 99u64;
+    for i in 0..400_000u32 {
+        if i % 3 == 0 {
+            r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+            big.extend_from_slice(&r.to_le_bytes()[..3]);
+        } else {
+            big.extend_from_slice(format!("{} ", i % 977).as_bytes());
+        }
+    }
+    for (name, data) in [("small.txt", b"hello hello hello hello\n".to_vec()), ("big.bin", big)] {
+        let p = d.join(name);
+        fs::write(&p, &data).unwrap();
+        let st = Command::new("/usr/bin/compress").arg("-f").arg(&p).status().unwrap();
+        assert!(st.success() || st.code() == Some(2), "compress failed"); // 2 = "file got bigger" (still written with -f)
+        let z = d.join(format!("{name}.Z"));
+        assert_eq!(packrat_core::detect(&z).unwrap(), Format::Z);
+        let out = d.join(format!("z-{name}"));
+        packrat_core::extract(&z, &out, &x, &mut Quiet).unwrap();
+        assert_eq!(fs::read(out.join(name)).unwrap(), data, "{name}");
+    }
+    // tar.Z from Apple's tar
+    let tz = d.join("apple.tar.Z");
+    assert!(Command::new("/usr/bin/tar").arg("-cZf").arg(&tz).arg("-C").arg(src.parent().unwrap()).arg("Sample Folder").status().unwrap().success());
+    assert_eq!(packrat_core::detect(&tz).unwrap(), Format::TarZ);
+    let out = d.join("tz");
+    packrat_core::extract(&tz, &out, &x, &mut Quiet).unwrap();
+    assert_eq!(fs::read(out.join("Sample Folder/sub/deeper/data.bin")).unwrap(), fs::read(src.join("sub/deeper/data.bin")).unwrap());
+    // .Z is extract only
+    assert!(matches!(
+        packrat_core::create(&d.join("x.Z"), &[src.join("hello.txt")], &CreateOptions { format: Format::Z, ..Default::default() }, &mut Quiet),
+        Err(Error::Unsupported(_))
+    ));
+}

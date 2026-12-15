@@ -57,10 +57,10 @@
     <string>public.zstd-archive</string><string>com.rarlab.rar-archive</string><string>public.archive</string>
   </array>
 </dict><dict>
-  <key>CFBundleTypeName</key><string>Split archive piece</string>
+  <key>CFBundleTypeName</key><string>Archive piece or compressed file</string>
   <key>CFBundleTypeRole</key><string>Viewer</string>
   <key>LSHandlerRank</key><string>Alternate</string>
-  <key>CFBundleTypeExtensions</key><array><string>001</string></array>
+  <key>CFBundleTypeExtensions</key><array><string>001</string><string>lz4</string><string>tlz4</string><string>lzma</string><string>tlzma</string><string>lz</string><string>tlz</string><string>br</string><string>Z</string><string>taz</string></array>
 </dict><dict>
   <key>CFBundleTypeName</key><string>Comic book archive</string>
   <key>CFBundleTypeRole</key><string>Viewer</string>

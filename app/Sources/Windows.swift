@@ -208,7 +208,8 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
     static let splits = ["No", "10M", "100M", "650M \u{2014} CD", "700M", "1G", "4092M \u{2014} FAT32 USB stick", "4480M \u{2014} DVD"]
 
     static let formats: [(String, String)] = [("zip", "ZIP — opens everywhere"), ("7z", "7z — smallest"), ("tar.gz", "tar.gz"),
-                                              ("tar.xz", "tar.xz"), ("tar.bz2", "tar.bz2"), ("tar.zst", "tar.zst — fastest"), ("tar", "tar (no compression)")]
+                                              ("tar.xz", "tar.xz"), ("tar.bz2", "tar.bz2"), ("tar.zst", "tar.zst — fast and small"),
+                                              ("tar.lz4", "tar.lz4 — fastest"), ("tar.lz", "tar.lz (lzip)"), ("tar.br", "tar.br (Brotli)"), ("tar", "tar (no compression)")]
     static let levels: [(Int, String)] = [(0, "Store (no compression)"), (1, "Fastest"), (3, "Fast"), (5, "Normal"), (7, "Maximum"), (9, "Ultra")]
 
     init(inputs: [URL], suggested: String) {

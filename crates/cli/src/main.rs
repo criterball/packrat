@@ -19,7 +19,7 @@ usage:
       --to-folder  into a new folder named after the archive (\"Extract to name/\"; default). An archive
                    holding one folder or one file gets no extra folder around it (no name/name/);
                    --plain-folder always makes the folder.
-  packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|gz|bz2|xz|zst]
+  packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|tar.lz4|tar.lzma|tar.lz|tar.br|gz|bz2|xz|zst|lz4|lzma|lz|br]
                             [--level 0-9] [--volume 100M] [--password-stdin] [--encrypt-names] [--keep-mac-files] [--json]
       An existing archive gets the files added (same names replaced; its own format is kept).
       --into FOLDER puts the added items into that folder of an existing archive.
@@ -315,7 +315,10 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 Some(f) => Format::parse(f).ok_or_else(|| Error::Unsupported(format!("format {f}")))?,
                 None => {
                     let n = archive.to_string_lossy().to_ascii_lowercase();
-                    [".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar", ".7z", ".zip", ".cbz", ".cb7", ".cbt", ".gz", ".bz2", ".xz", ".zst"]
+                    [
+                        ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".tar.lz", ".tar.br", ".tar", ".7z", ".zip", ".cbz",
+                        ".cb7", ".cbt", ".gz", ".bz2", ".xz", ".zst", ".lz4", ".lzma", ".lz", ".br",
+                    ]
                         .iter()
                         .find(|e| n.ends_with(*e))
                         .and_then(|e| Format::parse(e))

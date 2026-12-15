@@ -8,6 +8,7 @@
 
 pub mod checksum;
 pub mod format;
+mod lzw;
 mod macextras;
 mod rar;
 mod safe;
@@ -199,6 +200,9 @@ impl Default for CreateOptions {
 pub fn create(archive: &Path, inputs: &[PathBuf], opts: &CreateOptions, obs: &mut dyn Observer) -> Result<Vec<PathBuf>> {
     if opts.format == Format::Rar {
         return Err(Error::Unsupported("creating RAR archives (licence: extract only)".into()));
+    }
+    if !opts.format.can_create() {
+        return Err(Error::Unsupported(format!("creating {} files (PackRat extracts them only)", opts.format.name())));
     }
     if opts.password.is_some() && !matches!(opts.format, Format::Zip | Format::SevenZ) {
         return Err(Error::Unsupported(format!("passwords for {} (use ZIP or 7z)", opts.format.name())));
