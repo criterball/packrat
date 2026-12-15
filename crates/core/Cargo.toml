@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 # ZIP: also reads Deflate64 (Windows Explorer), PPMd, XZ and the old PKZIP methods (Shrink, Reduce, Implode)
-zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "zstd", "lzma", "xz", "ppmd", "legacy-zip", "aes-crypto", "time"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate", "deflate64", "bzip2", "zstd", "lzma", "xz", "ppmd", "legacy-zip", "aes-crypto", "time"] }
 # 7z: also reads archives made by the 7-Zip forks with Zstd, Brotli, LZ4 or Deflate inside
 sevenz-rust2 = { version = "0.28", features = ["aes256", "compress", "zstd", "brotli", "lz4", "deflate"] }
 tar = "0.4"

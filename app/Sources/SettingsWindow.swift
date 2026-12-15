@@ -25,6 +25,7 @@ final class SettingsWindow: ThemedWindow {
     private let theme = NSPopUpButton()
     private let size = NSPopUpButton()
     private let format = NSPopUpButton()
+    private let level = NSPopUpButton()
     private let skipMac = NSButton(checkboxWithTitle: "When compressing: leave out Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
     private let extras = NSButton(checkboxWithTitle: "When extracting: put back Mac extras\n(tags, comments, resource forks)", target: nil, action: nil)
     private let sums = NSButton(checkboxWithTitle: "Checksums in the Finder menu\n(CRC-32, CRC-64, SHA-1, SHA-256, SHA-512)", target: nil, action: nil)
@@ -38,7 +39,8 @@ final class SettingsWindow: ThemedWindow {
         for t in ThemeName.allCases { theme.addItem(withTitle: t.title) }
         for s in TextSize.allCases { size.addItem(withTitle: s.title) }
         for (_, t) in AddWindow.formats { format.addItem(withTitle: t) }
-        for c in [theme, size, format] {
+        for (_, t) in AddWindow.levels { level.addItem(withTitle: t) }
+        for c in [theme, size, format, level] {
             c.target = self
             c.action = #selector(changed)
         }
@@ -50,6 +52,7 @@ final class SettingsWindow: ThemedWindow {
             [label("Theme:"), theme],
             [label("Text size:"), size],
             [label("New archives:"), format],
+            [label("Compression:"), level],
             [NSGridCell.emptyContentView, skipMac],
             [NSGridCell.emptyContentView, extras],
             [NSGridCell.emptyContentView, smart],
@@ -71,6 +74,7 @@ final class SettingsWindow: ThemedWindow {
         theme.selectItem(at: ThemeName.allCases.firstIndex(of: Settings.theme) ?? 0)
         size.selectItem(at: Settings.textSize.rawValue)
         format.selectItem(at: AddWindow.formats.firstIndex { $0.0 == Settings.defaultFormat } ?? 0)
+        level.selectItem(at: AddWindow.levels.firstIndex { $0.0 == Settings.defaultLevel } ?? 3)
         skipMac.state = Settings.skipMacFiles ? .on : .off
         extras.state = Settings.restoreMacExtras ? .on : .off
         smart.state = Settings.smartExtract ? .on : .off
@@ -81,6 +85,7 @@ final class SettingsWindow: ThemedWindow {
         Settings.theme = ThemeName.allCases[max(0, theme.indexOfSelectedItem)]
         Settings.textSize = TextSize(rawValue: size.indexOfSelectedItem) ?? .normal
         Settings.defaultFormat = AddWindow.formats[max(0, format.indexOfSelectedItem)].0
+        Settings.defaultLevel = AddWindow.levels[max(0, level.indexOfSelectedItem)].0
         Settings.skipMacFiles = skipMac.state == .on
         Settings.restoreMacExtras = extras.state == .on
         Settings.smartExtract = smart.state == .on
@@ -105,6 +110,7 @@ Right-click files or folders in Finder and choose PackRat:
 • Extract Here — into the folder the archive is in.
 • Extract to "name/" — into a new folder named after the archive. If the archive holds just one folder or one file, you get that folder or file directly, without a second folder around it (no "Photos/Photos/"). Can be switched off in Settings.
 • Add to Archive… — choose name, format, compression, password and split size. If the archive already exists, the files are added to it (items with the same name are replaced).
+  Passwords: 7z uses AES-256 and can hide the file names too. ZIP offers AES-256 (strong; needs 7-Zip, Keka, PackRat or similar to open) or ZipCrypto (weak, but opens in the zip tools built into Windows and macOS); ZIP always shows the file names.
 • Add to "name.zip" — straight away, in your default format (ZIP until you choose another in Settings: then the menu shows that one, for example "name.7z").
 If the menu is missing: open PackRat and click "Turn on" (or "Use this copy") next to "Finder right-click menu", or switch on "PackRat Finder Menu" in System Settings › General › Login Items & Extensions › Finder. If it still does not appear, relaunch Finder (hold Option, right-click Finder in the Dock › Relaunch).
 

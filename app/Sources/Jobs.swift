@@ -32,6 +32,8 @@ struct AddSettings {
     var level: Int = 5
     var password: String? = nil
     var encryptNames = false
+    /// ZIP password with ZipCrypto (opens everywhere, weak) instead of AES-256.
+    var zipCrypto = false
     var keepMacFiles = false
     /// Cut into pieces of this size ("100M"); new archives only.
     var volume: String? = nil
@@ -177,6 +179,7 @@ final class JobRunner {
         case .add(let inputs, let s):
             var x = ["add", s.archive.path] + inputs.map { $0.path } + ["--format", s.format, "--level", String(s.level)]
             if s.encryptNames { x.append("--encrypt-names") }
+            if s.zipCrypto { x += ["--zip-encryption", "zipcrypto"] }
             if s.keepMacFiles { x.append("--keep-mac-files") }
             if let v = s.volume { x += ["--volume", v] }
             if let i = s.into { x += ["--into", i] }

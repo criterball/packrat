@@ -40,6 +40,11 @@ enum Settings {
         get { d.string(forKey: "defaultFormat") ?? "zip" }
         set { d.set(newValue, forKey: "defaultFormat"); changed(); broadcastChecksumMenu() }
     }
+    /// Default compression level (0 store … 9 ultra; 5 normal), also used by the quick Finder item.
+    static var defaultLevel: Int {
+        get { d.object(forKey: "defaultLevel") as? Int ?? 5 }
+        set { d.set(newValue, forKey: "defaultLevel"); changed() }
+    }
     /// Leave .DS_Store and ._ files out of new archives.
     static var skipMacFiles: Bool {
         get { d.object(forKey: "skipMacFiles") as? Bool ?? true }

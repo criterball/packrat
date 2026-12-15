@@ -197,6 +197,11 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
     private let pw1 = NSSecureTextField()
     private let pw2 = NSSecureTextField()
     private let encryptNames = NSButton(checkboxWithTitle: "Encrypt file names", target: nil, action: nil)
+    /// Plain copies of the password fields, shown instead of the dots with "Show password".
+    private let plain1 = NSTextField()
+    private let plain2 = NSTextField()
+    private let showPw = NSButton(checkboxWithTitle: "Show password", target: nil, action: nil)
+    private let method = NSPopUpButton()
     private let keepMac = NSButton(checkboxWithTitle: "Include Mac files\n(.DS_Store, ._ files)", target: nil, action: nil)
     private let note = label("", size: 12.5, color: .secondaryLabelColor, wrap: 300)
     private let split = NSComboBox()
@@ -221,7 +226,12 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
         name.stringValue = suggested + ".zip"
         for (_, t) in AddWindow.formats { format.addItem(withTitle: t) }
         for (_, t) in AddWindow.levels { level.addItem(withTitle: t) }
-        level.selectItem(at: 3)
+        level.selectItem(at: AddWindow.levels.firstIndex { $0.0 == Settings.defaultLevel } ?? 3)
+        method.addItems(withTitles: ["AES-256 \u{2014} strong", "ZipCrypto \u{2014} opens everywhere, weak"])
+        method.target = self
+        method.action = #selector(methodChanged)
+        showPw.target = self
+        showPw.action = #selector(showPasswordChanged)
         format.selectItem(at: AddWindow.formats.firstIndex { $0.0 == Settings.defaultFormat } ?? 0)
         keepMac.state = Settings.skipMacFiles ? .off : .on
         format.target = self
@@ -235,6 +245,13 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
         name.delegate = self
         pw1.placeholderString = "Password (optional)"
         pw2.placeholderString = "Repeat password"
+        plain1.placeholderString = pw1.placeholderString
+        plain2.placeholderString = pw2.placeholderString
+        for f in [pw1, pw2, plain1, plain2] { f.delegate = self }
+        plain1.isHidden = true
+        plain2.isHidden = true
+        let pwRow1 = NSStackView(views: [pw1, plain1])
+        let pwRow2 = NSStackView(views: [pw2, plain2])
         let browse = NSButton(title: "Choose…", target: self, action: #selector(choose))
         let nameRow = NSStackView(views: [name, browse])
         let what = inputs.count == 1 ? "\u{201C}\(inputs[0].lastPathComponent)\u{201D}" : "\(inputs.count) items"
@@ -244,8 +261,10 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
             [label("Format:"), format],
             [label("Compression:"), level],
             [label("Split into pieces:"), split],
-            [label("Password:"), pw1],
-            [NSGridCell.emptyContentView, pw2],
+            [label("Password:"), pwRow1],
+            [NSGridCell.emptyContentView, pwRow2],
+            [NSGridCell.emptyContentView, showPw],
+            [label("Encryption:"), method],
             [NSGridCell.emptyContentView, encryptNames],
             [NSGridCell.emptyContentView, keepMac],
             [NSGridCell.emptyContentView, note],
@@ -255,8 +274,7 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
         grid.rowSpacing = 9
         grid.columnSpacing = 10
         name.widthAnchor.constraint(equalToConstant: 300).isActive = true
-        pw1.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        pw2.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        for f in [pw1, pw2, plain1, plain2] { f.widthAnchor.constraint(equalToConstant: 220).isActive = true }
         split.widthAnchor.constraint(equalToConstant: 220).isActive = true
         ok.target = self
         ok.action = #selector(okPressed)
@@ -288,13 +306,54 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
         }
         name.stringValue = n + "." + ext
         let canEncrypt = ext == "zip" || ext == "7z"
-        pw1.isEnabled = canEncrypt
-        pw2.isEnabled = canEncrypt
+        for f in [pw1, pw2, plain1, plain2] {
+            f.isEnabled = canEncrypt
+            if !canEncrypt { f.stringValue = "" }
+        }
+        showPw.isEnabled = canEncrypt
         encryptNames.isEnabled = ext == "7z"
-        if !canEncrypt { pw1.stringValue = ""; pw2.stringValue = "" }
         if ext != "7z" { encryptNames.state = .off }
-        note.stringValue = canEncrypt ? "Passwords use AES-256." : "This format has no password protection (use ZIP or 7z)."
+        // 7z always uses AES-256; only ZIP has a choice
+        method.isEnabled = ext == "zip"
+        if ext != "zip" { method.selectItem(at: 0) }
         refresh()
+    }
+
+    @objc private func methodChanged() { refresh() }
+
+    /// Swap the dots for plain text (and back), keeping what was typed.
+    @objc private func showPasswordChanged() {
+        let show = showPw.state == .on
+        if show {
+            plain1.stringValue = pw1.stringValue
+            plain2.stringValue = pw2.stringValue
+        } else {
+            pw1.stringValue = plain1.stringValue
+            pw2.stringValue = plain2.stringValue
+        }
+        pw1.isHidden = show
+        pw2.isHidden = show
+        plain1.isHidden = !show
+        plain2.isHidden = !show
+        window.makeFirstResponder(show ? plain1 : pw1)
+    }
+
+    private var password1: String { showPw.state == .on ? plain1.stringValue : pw1.stringValue }
+    private var password2: String { showPw.state == .on ? plain2.stringValue : pw2.stringValue }
+    private var zipCrypto: Bool { ext == "zip" && method.indexOfSelectedItem == 1 }
+
+    /// What the password does in this format, and what it does not.
+    private func updateNote() {
+        switch ext {
+        case "7z":
+            note.stringValue = "Passwords use AES-256. Tick \u{201C}Encrypt file names\u{201D} to hide the names as well."
+        case "zip" where zipCrypto:
+            note.stringValue = "ZipCrypto opens in every zip program, including the ones built into Windows and macOS, but it is weak: it keeps out casual eyes, not experts. File names stay visible (use 7z to hide them)."
+        case "zip":
+            note.stringValue = "AES-256 is strong, but the zip tools built into Windows and macOS cannot open it (7-Zip, Keka and PackRat can). File names stay visible (use 7z to hide them)."
+        default:
+            note.stringValue = "This format has no password protection (use ZIP or 7z)."
+        }
     }
 
     func controlTextDidChange(_ n: Notification) { refresh() }
@@ -316,6 +375,7 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
 
     /// An existing archive gets the files added (as in 7-Zip); say so before it happens.
     private func refresh() {
+        updateNote()
         let u = targetURL()
         let exists = FileManager.default.fileExists(atPath: u.path)
         existingRow?.isHidden = !exists
@@ -336,7 +396,7 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
     }
 
     @objc private func okPressed() {
-        if pw1.stringValue != pw2.stringValue {
+        if password1 != password2 {
             Dialogs.error("The passwords do not match", "Type the same password in both fields.")
             return
         }
@@ -353,8 +413,9 @@ final class AddWindow: ThemedWindow, NSWindowDelegate, NSTextFieldDelegate, NSCo
         s.volume = FileManager.default.fileExists(atPath: target.path) ? nil : splitSize
         s.format = ext
         s.level = AddWindow.levels[level.indexOfSelectedItem].0
-        s.password = pw1.stringValue.isEmpty ? nil : pw1.stringValue
+        s.password = password1.isEmpty ? nil : password1
         s.encryptNames = encryptNames.state == .on
+        s.zipCrypto = zipCrypto && s.password != nil
         s.keepMacFiles = keepMac.state == .on
         result = s
         NSApp.stopModal()

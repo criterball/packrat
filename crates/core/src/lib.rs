@@ -214,6 +214,9 @@ pub struct CreateOptions {
     pub password: Option<String>,
     /// 7z only: also hide the file names (needs the password to list).
     pub encrypt_names: bool,
+    /// ZIP only: protect the password with the old ZipCrypto method instead of AES-256. Weak, but
+    /// Windows' and macOS's built-in zip tools can open it (they cannot open AES-256).
+    pub zip_crypto: bool,
     /// Leave out the Mac's .DS_Store, ._* and __MACOSX items (default true).
     pub skip_mac_junk: bool,
     /// Cut the archive into pieces of this many bytes ("name.7z.001", "name.7z.002", …).
@@ -224,7 +227,7 @@ pub struct CreateOptions {
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions { format: Format::Zip, level: 5, password: None, encrypt_names: false, skip_mac_junk: true, volume_size: None, into: None }
+        CreateOptions { format: Format::Zip, level: 5, password: None, encrypt_names: false, zip_crypto: false, skip_mac_junk: true, volume_size: None, into: None }
     }
 }
 

@@ -133,6 +133,43 @@ fn passwords_zip_and_7z() {
     }
 }
 
+/// ZipCrypto (the compatible ZIP password): Apple's unzip opens it, PackRat reads it back,
+/// wrong passwords are caught, and adding to such an archive keeps the old items readable.
+#[test]
+fn zipcrypto_passwords_open_in_apple_unzip() {
+    let d = scratch("zipcrypto");
+    let src = make_tree(&d);
+    let arc = d.join("old-style.zip");
+    let o = CreateOptions { password: Some("s3cret pw".into()), zip_crypto: true, ..Default::default() };
+    packrat_core::create(&arc, &[src.clone()], &o, &mut Quiet).unwrap();
+    // marked as encrypted, and not with AES (method 99)
+    let raw = fs::read(&arc).unwrap();
+    // every local header: (encrypted flag, method); folders carry no data and stay unencrypted
+    let heads: Vec<(bool, u16)> = raw.windows(4).enumerate().filter(|(_, w)| *w == b"PK\x03\x04").map(|(i, _)| (raw[i + 6] & 1 == 1, u16::from_le_bytes([raw[i + 8], raw[i + 9]]))).collect();
+    assert!(heads.iter().any(|h| h.0), "files are encrypted: {heads:?}");
+    assert!(heads.iter().all(|h| h.1 != 99), "not AES: {heads:?}");
+    let apple = d.join("apple");
+    let st = Command::new("/usr/bin/unzip").args(["-q", "-P", "s3cret pw"]).arg(&arc).arg("-d").arg(&apple).output().unwrap();
+    assert!(st.status.success(), "Apple unzip: {}", String::from_utf8_lossy(&st.stderr));
+    assert_eq!(without_junk(snapshot(&apple.join("Sample Folder"))), without_junk(snapshot(&src)));
+    let wrong = Command::new("/usr/bin/unzip").args(["-q", "-P", "nope"]).arg(&arc).arg("-d").arg(d.join("w")).output().unwrap();
+    assert!(!wrong.status.success(), "Apple unzip must refuse a wrong password");
+    let bad = packrat_core::extract(&arc, &d.join("b"), &ExtractOptions { password: Some("nope".into()), ..Default::default() }, &mut Quiet);
+    assert!(matches!(bad, Err(Error::Password { .. })), "{bad:?}");
+    let ours = d.join("ours");
+    packrat_core::extract(&arc, &ours, &ExtractOptions { password: Some("s3cret pw".into()), ..Default::default() }, &mut Quiet).unwrap();
+    assert_eq!(snapshot(&ours.join("Sample Folder")), without_junk(snapshot(&src)));
+    // adding: old items copied unchanged, the new one with the same method
+    let extra = d.join("extra");
+    fs::create_dir_all(&extra).unwrap();
+    fs::write(extra.join("new.txt"), b"new file\n").unwrap();
+    packrat_core::add(&arc, &[extra.join("new.txt")], &o, &mut Quiet).unwrap();
+    let both = d.join("both");
+    let st = Command::new("/usr/bin/unzip").args(["-q", "-P", "s3cret pw"]).arg(&arc).arg("-d").arg(&both).output().unwrap();
+    assert!(st.status.success(), "Apple unzip after adding: {}", String::from_utf8_lossy(&st.stderr));
+    assert_eq!(fs::read(both.join("new.txt")).unwrap(), b"new file\n");
+}
+
 /// Hand-made hostile archives: nothing may land outside the target folder.
 #[test]
 fn malicious_paths_stay_inside() {

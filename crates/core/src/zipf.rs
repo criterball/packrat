@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ZIP (via the `zip` crate, MIT): Deflate/Store/BZip2/Zstd/LZMA reading, Deflate writing,
-//! AES-256 passwords (and reading old ZipCrypto ones).
+//! AES-256 passwords, or ZipCrypto when asked (weak, but opens in every zip tool).
 
 use crate::safe::Sink;
 use crate::walk::{self, Item, ProgressReader};
@@ -126,8 +126,14 @@ fn write_items<W: std::io::Write + std::io::Seek>(z: &mut ZipWriter<W>, items: &
             .last_modified_time(dos_time(it.modified))
             .unix_permissions(it.mode)
             .large_file(it.size >= 0xFFFF_FFFF);
-        if let Some(p) = &opts.password {
-            o = o.with_aes_encryption(AesMode::Aes256, p);
+        match &opts.password {
+            // ZipCrypto: the zip crate offers it only through its version-pinned unstable API
+            Some(p) if opts.zip_crypto => {
+                use zip::unstable::write::FileOptionsExt;
+                o = o.with_deprecated_encryption(p.as_bytes()).map_err(|e| zerr(e, "ZipCrypto password"))?;
+            }
+            Some(p) => o = o.with_aes_encryption(AesMode::Aes256, p),
+            None => {}
         }
         if it.is_dir {
             z.add_directory(format!("{}/", it.name), o).map_err(|e| zerr(e, &it.name))?;

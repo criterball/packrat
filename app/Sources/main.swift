@@ -222,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dir = files[0].deletingLastPathComponent()
             var s = AddSettings(archive: freeURL(dir.appendingPathComponent(suggestedBase(files) + "." + ext)))
             s.format = ext
+            s.level = Settings.defaultLevel
             s.keepMacFiles = !Settings.skipMacFiles
             enqueue(.add(files, s))
         }

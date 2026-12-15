@@ -20,7 +20,7 @@ usage:
                    holding one folder or one file gets no extra folder around it (no name/name/);
                    --plain-folder always makes the folder.
   packrat add     <archive> <file|folder>... [--format zip|7z|tar|tar.gz|tar.bz2|tar.xz|tar.zst|tar.lz4|tar.lzma|tar.lz|tar.br|gz|bz2|xz|zst|lz4|lzma|lz|br]
-                            [--level 0-9] [--volume 100M] [--password-stdin] [--encrypt-names] [--keep-mac-files] [--json]
+                            [--level 0-9] [--volume 100M] [--password-stdin] [--encrypt-names] [--zip-encryption aes256|zipcrypto] [--keep-mac-files] [--json]
       An existing archive gets the files added (same names replaced; its own format is kept).
       --into FOLDER puts the added items into that folder of an existing archive.
       --volume SIZE cuts a new archive into pieces name.001, name.002, … (k/m/g = KiB/MiB/GiB).
@@ -155,7 +155,7 @@ fn password(args: &[String], cli: &mut Cli) -> Option<String> {
 
 /// Positional arguments (not flags, not flag values).
 fn positional(args: &[String]) -> Vec<String> {
-    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base", "--volume", "--into", "--algo"];
+    let with_value = ["-o", "--overwrite", "--format", "--level", "--only", "--base", "--volume", "--into", "--algo", "--zip-encryption"];
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -336,6 +336,11 @@ fn run(args: &[String], cli: &mut Cli) -> Result<(), Error> {
                 level,
                 password: pw,
                 encrypt_names: args.iter().any(|a| a == "--encrypt-names"),
+                zip_crypto: match opt(args, "--zip-encryption") {
+                    None | Some("aes256") | Some("aes") => false,
+                    Some("zipcrypto") => true,
+                    Some(o) => return Err(Error::Unsupported(format!("--zip-encryption {o} (use aes256 or zipcrypto)"))),
+                },
                 skip_mac_junk: !args.iter().any(|a| a == "--keep-mac-files"),
                 volume_size,
                 into: opt(args, "--into").map(str::to_string),
